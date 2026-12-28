@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" fill="none">
+  <rect width="1200" height="800" fill="#09090B"/>
+  <rect x="40" y="40" width="1120" height="720" rx="24" stroke="#27272A" stroke-width="2" fill="#111115"/>
+  <circle cx="600" cy="360" r="88" fill="#FF5A1F" fill-opacity="0.9"/>
+  <polygon points="580,320 645,360 580,400" fill="#0A0A0B"/>
+  <rect x="84" y="84" width="190" height="36" rx="6" fill="#FF5A1F"/>
+  <text x="104" y="108" fill="#0A0A0B" font-family="Arial, sans-serif" font-weight="800" font-size="16" letter-spacing="2">4K HIGHLIGHT REEL</text>
+  <text x="600" y="530" text-anchor="middle" fill="#FFFFFF" font-family="Arial, sans-serif" font-weight="900" font-size="56">CPL 2026 AFTERMOVIE</text>
+  <text x="600" y="580" text-anchor="middle" fill="#A1A1AA" font-family="Arial, sans-serif" font-weight="600" font-size="22" letter-spacing="3">01:04 • 60 FPS • GOOGLE DRIVE STREAM</text>
+</svg>

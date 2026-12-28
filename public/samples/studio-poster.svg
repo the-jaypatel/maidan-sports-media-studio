@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1350" fill="none">
+  <rect width="1080" height="1350" fill="#0A0A0C"/>
+  <rect width="1080" height="24" fill="#FF5A1F"/>
+  <text x="72" y="110" fill="#FF5A1F" font-family="Arial, sans-serif" font-weight="800" font-size="28" letter-spacing="3">MAIDAN SPORTS CLUB • CHARUSAT</text>
+  <text x="72" y="250" fill="#FFFFFF" font-family="Arial, sans-serif" font-weight="900" font-size="112">MATCHDAY</text>
+  <text x="72" y="360" fill="#FFFFFF" font-family="Arial, sans-serif" font-weight="900" font-size="112">FINALS</text>
+  <rect x="72" y="450" width="936" height="520" rx="20" fill="#15151A" stroke="#FF5A1F" stroke-width="4"/>
+  <text x="540" y="725" text-anchor="middle" fill="#FFFFFF" font-family="Arial, sans-serif" font-weight="900" font-size="52">CSPIT TITANS VS DEPSTAR</text>
+  <text x="72" y="1090" fill="#D4D4D8" font-family="Arial, sans-serif" font-weight="700" font-size="30">18 DEC 2026 • 6:30 PM • CENTRAL MAIDAN</text>
+  <text x="72" y="1240" fill="#FF5A1F" font-family="Arial, sans-serif" font-weight="800" font-size="28" letter-spacing="3">CAPTURE. CREATE. CELEBRATE.</text>
+</svg>

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" fill="none">
+  <rect width="1200" height="800" fill="#0B0B0E"/>
+  <g stroke="#27272A" stroke-width="2">
+    <line x1="650" y1="220" x2="1120" y2="220"/>
+    <line x1="650" y1="260" x2="1120" y2="260"/>
+    <line x1="650" y1="300" x2="1120" y2="300"/>
+    <line x1="650" y1="340" x2="1120" y2="340"/>
+  </g>
+  <circle cx="885" cy="180" r="64" fill="#FF5A1F"/>
+  <path d="M840 160 Q885 190 930 160 M840 200 Q885 170 930 200" stroke="#0A0A0D" stroke-width="5" fill="none"/>
+  <rect x="72" y="72" width="290" height="36" rx="6" fill="#1E1E24" stroke="#FF5A1F"/>
+  <text x="92" y="96" fill="#FF5A1F" font-family="Arial, sans-serif" font-weight="800" font-size="16" letter-spacing="2">VOLLEYBALL FLOODLIGHTS</text>
+  <text x="72" y="530" fill="#FFFFFF" font-family="Arial, sans-serif" font-weight="900" font-size="74">MATCH POINT</text>
+  <text x="72" y="588" fill="#A1A1AA" font-family="Arial, sans-serif" font-weight="600" font-size="24" letter-spacing="3">MAIDAN COURT A • 5TH SET THRILLER</text>
+</svg>

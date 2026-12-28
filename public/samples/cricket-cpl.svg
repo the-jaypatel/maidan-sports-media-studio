@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="800" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A0A0D"/>
+      <stop offset="60%" stop-color="#141419"/>
+      <stop offset="100%" stop-color="#24130B"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="75%" cy="25%" r="55%">
+      <stop offset="0%" stop-color="#FF5A1F" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#FF5A1F" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="800" fill="url(#bg)"/>
+  <rect width="1200" height="800" fill="url(#glow)"/>
+  <circle cx="920" cy="210" r="140" stroke="#FF5A1F" stroke-width="2" stroke-opacity="0.35"/>
+  <circle cx="920" cy="210" r="46" fill="#FF5A1F" fill-opacity="0.9"/>
+  <path d="M900 185 C920 205, 920 215, 900 235 M940 185 C920 205, 920 215, 940 235" stroke="#0A0A0D" stroke-width="4" stroke-linecap="round"/>
+  <path d="M0 640 L1200 540 L1200 800 L0 800 Z" fill="#0F0F13"/>
+  <path d="M120 640 L480 420" stroke="#FF5A1F" stroke-width="10" stroke-linecap="round" stroke-opacity="0.8"/>
+  <rect x="72" y="72" width="240" height="36" rx="6" fill="#FF5A1F"/>
+  <text x="92" y="96" fill="#0A0A0D" font-family="Arial, sans-serif" font-weight="800" font-size="16" letter-spacing="2">CPL 2026 • FLOODLIGHTS</text>
+  <text x="72" y="560" fill="#FFFFFF" font-family="Arial, sans-serif" font-weight="900" font-size="76" letter-spacing="-1">WINNING SIX</text>
+  <text x="72" y="615" fill="#A1A1AA" font-family="Arial, sans-serif" font-weight="600" font-size="24" letter-spacing="3">CHARUSAT CENTRAL MAIDAN • CRICKET FINALS</text>
+</svg>
