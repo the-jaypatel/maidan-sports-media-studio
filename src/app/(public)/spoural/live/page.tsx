@@ -18,6 +18,7 @@ import {
   Select,
   Skeleton,
 } from "@/components/ui/primitives";
+import { useLiveMatchRealtime } from "@/lib/use-spoural-realtime";
 import type { Fixture } from "@/types";
 
 function isAimlFixtureClient(f: Fixture): boolean {
@@ -112,43 +113,37 @@ export default function PublicLivePage() {
   const [sportFilter, setSportFilter] = useState("ALL");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
 
-  useEffect(() => {
+  const fetchPublicData = () =>
     fetch("/api/public/spoural", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : { fixtures: [] }))
-      .then((d) => setFixtures(d.fixtures || []))
-      .finally(() => setLoading(false));
+      .then((d) => setFixtures(d.fixtures || []));
 
-    const es = new EventSource("/api/spoural/live/stream");
-    const onMatchUpdate = (ev: MessageEvent) => {
-      try {
-        const updated = JSON.parse(ev.data) as Fixture;
-        setFixtures((prev) => {
-          const exists = prev.some(
-            (f) =>
+  useEffect(() => {
+    fetchPublicData().finally(() => setLoading(false));
+  }, []);
+
+  const connState = useLiveMatchRealtime(
+    (updated) => {
+      setFixtures((prev) => {
+        const exists = prev.some(
+          (f) =>
+            f.id === updated.id ||
+            (updated.externalFixtureId &&
+              f.externalFixtureId === updated.externalFixtureId)
+        );
+        return exists
+          ? prev.map((f) =>
               f.id === updated.id ||
               (updated.externalFixtureId &&
                 f.externalFixtureId === updated.externalFixtureId)
-          );
-          return exists
-            ? prev.map((f) =>
-                f.id === updated.id ||
-                (updated.externalFixtureId &&
-                  f.externalFixtureId === updated.externalFixtureId)
-                  ? updated
-                  : f
-              )
-            : [updated, ...prev];
-        });
-      } catch {
-        // ignore malformed event
-      }
-    };
-    es.addEventListener("match_update", onMatchUpdate);
-    return () => {
-      es.removeEventListener("match_update", onMatchUpdate);
-      es.close();
-    };
-  }, []);
+                ? updated
+                : f
+            )
+          : [updated, ...prev];
+      });
+    },
+    fetchPublicData
+  );
 
   const scopedFixtures = useMemo(() => {
     return fixtures.filter((f) => !f.isConditional && isAimlFixtureClient(f));
@@ -222,9 +217,28 @@ export default function PublicLivePage() {
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <Badge variant="orange" className="mb-2">
-            MAIDAN SPORTS CLUB • CSPIT-AIML LIVE CENTRE
-          </Badge>
+          <div className="flex flex-wrap items-center gap-2 mb-2">
+            <Badge variant="orange">
+              MAIDAN SPORTS CLUB • CSPIT-AIML LIVE CENTRE
+            </Badge>
+            <Badge
+              variant={
+                connState === "LIVE"
+                  ? "success"
+                  : connState === "DELAYED"
+                    ? "danger"
+                    : "warning"
+              }
+            >
+              {connState === "LIVE"
+                ? "REALTIME LIVE"
+                : connState === "POLLING_FALLBACK"
+                  ? "POLLING FALLBACK (15s)"
+                  : connState === "DELAYED"
+                    ? "CONNECTION DELAYED"
+                    : "CONNECTING..."}
+            </Badge>
+          </div>
           <h1 className="font-display text-4xl font-extrabold uppercase text-white">
             AIML Live Centre
           </h1>

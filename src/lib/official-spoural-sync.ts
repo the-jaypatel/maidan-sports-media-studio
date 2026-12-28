@@ -273,6 +273,19 @@ export async function commitOfficialLeaderboardData(params: {
   if (changed) {
     await writeSnapshotToDb(snapshot);
     getLeaderboardBus().emit("update", snapshot);
+    const admin = createSupabaseAdminClient();
+    if (admin) {
+      const channel = admin.channel("spoural-official-leaderboard");
+      channel
+        .send({
+          type: "broadcast",
+          event: "update",
+          payload: snapshot,
+        })
+        .finally(() => {
+          admin.removeChannel(channel).catch(() => {});
+        });
+    }
   } else {
     getLeaderboardBus().emit("heartbeat", snapshot);
   }

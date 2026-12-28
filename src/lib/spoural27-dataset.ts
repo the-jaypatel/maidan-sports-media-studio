@@ -68,9 +68,28 @@ export interface RawCulturalRow {
   source_page: string;
 }
 
+const CSV_FILE_PATHS: Record<string, string> = {
+  "sports_fixtures.csv": path.join(
+    /*turbopackIgnore: true*/ process.cwd(),
+    "sports_fixtures.csv"
+  ),
+  "aiml_sports_fixtures.csv": path.join(
+    /*turbopackIgnore: true*/ process.cwd(),
+    "aiml_sports_fixtures.csv"
+  ),
+  "overall_sports_schedule.csv": path.join(
+    /*turbopackIgnore: true*/ process.cwd(),
+    "overall_sports_schedule.csv"
+  ),
+  "cultural_schedule.csv": path.join(
+    /*turbopackIgnore: true*/ process.cwd(),
+    "cultural_schedule.csv"
+  ),
+};
+
 function parseCsvFile<T>(filename: string): T[] {
-  const fullPath = path.join(process.cwd(), filename);
-  if (!fs.existsSync(fullPath)) return [];
+  const fullPath = CSV_FILE_PATHS[filename];
+  if (!fullPath || !fs.existsSync(fullPath)) return [];
   const text = fs.readFileSync(fullPath, "utf8");
   const rows: string[][] = [];
   let row: string[] = [];

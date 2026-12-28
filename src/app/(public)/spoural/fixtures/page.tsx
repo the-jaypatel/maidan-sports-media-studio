@@ -30,6 +30,7 @@ import {
   Skeleton,
 } from "@/components/ui/primitives";
 import { SPOURAL_27_CALENDAR_DAYS } from "@/lib/spoural27-schedule";
+import { useLiveMatchRealtime } from "@/lib/use-spoural-realtime";
 import type { CulturalEvent, Fixture } from "@/types";
 
 const VIEW_STYLES: {
@@ -60,7 +61,7 @@ export default function PublicFixturesPage() {
   const [sortAsc, setSortAsc] = useState(true);
   const [detail, setDetail] = useState<Fixture | null>(null);
 
-  useEffect(() => {
+  const fetchPublicData = () =>
     fetch("/api/public/spoural", { cache: "no-store" })
       .then((r) =>
         r.ok ? r.json() : { fixtures: [], culturalEvents: [] }
@@ -69,28 +70,26 @@ export default function PublicFixturesPage() {
         setFixtures(d.fixtures || []);
         setConditionalCount(Number(d.conditionalAimlCount || 0));
         setCulturalEvents(d.culturalEvents || []);
-      })
-      .finally(() => setLoading(false));
+      });
 
-    const es = new EventSource("/api/spoural/live/stream");
-    es.addEventListener("match_update", (ev) => {
-      try {
-        const updated = JSON.parse(ev.data) as Fixture;
-        setFixtures((prev) =>
-          prev.map((f) =>
-            f.id === updated.id ||
-            (updated.externalFixtureId &&
-              f.externalFixtureId === updated.externalFixtureId)
-              ? updated
-              : f
-          )
-        );
-      } catch {
-        // ignore
-      }
-    });
-    return () => es.close();
+  useEffect(() => {
+    fetchPublicData().finally(() => setLoading(false));
   }, []);
+
+  useLiveMatchRealtime(
+    (updated) => {
+      setFixtures((prev) =>
+        prev.map((f) =>
+          f.id === updated.id ||
+          (updated.externalFixtureId &&
+            f.externalFixtureId === updated.externalFixtureId)
+            ? updated
+            : f
+        )
+      );
+    },
+    fetchPublicData
+  );
 
   const uniqueSports = useMemo(
     () => Array.from(new Set(fixtures.map((f) => f.sport))).sort(),

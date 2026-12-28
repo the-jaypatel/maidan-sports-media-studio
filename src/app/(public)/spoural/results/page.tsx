@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { Trophy } from "lucide-react";
 import { Badge, Card, EmptyState, Skeleton } from "@/components/ui/primitives";
+import { useLiveMatchRealtime } from "@/lib/use-spoural-realtime";
 import type { Fixture, SpouralHallOfFameEntry } from "@/types";
 
 export default function PublicResultsPage() {
@@ -11,42 +12,40 @@ export default function PublicResultsPage() {
   const [hof, setHof] = useState<SpouralHallOfFameEntry[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
+  const fetchResults = () =>
     fetch("/api/public/spoural", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : { fixtures: [], hallOfFame: [] }))
       .then((d) => {
         setFixtures(d.fixtures || []);
         setHof(d.hallOfFame || []);
-      })
-      .finally(() => setLoading(false));
+      });
 
-    const es = new EventSource("/api/spoural/live/stream");
-    es.addEventListener("match_update", (ev) => {
-      try {
-        const updated = JSON.parse(ev.data) as Fixture;
-        setFixtures((prev) => {
-          const exists = prev.some(
-            (f) =>
+  useEffect(() => {
+    fetchResults().finally(() => setLoading(false));
+  }, []);
+
+  useLiveMatchRealtime(
+    (updated) => {
+      setFixtures((prev) => {
+        const exists = prev.some(
+          (f) =>
+            f.id === updated.id ||
+            (updated.externalFixtureId &&
+              f.externalFixtureId === updated.externalFixtureId)
+        );
+        return exists
+          ? prev.map((f) =>
               f.id === updated.id ||
               (updated.externalFixtureId &&
                 f.externalFixtureId === updated.externalFixtureId)
-          );
-          return exists
-            ? prev.map((f) =>
-                f.id === updated.id ||
-                (updated.externalFixtureId &&
-                  f.externalFixtureId === updated.externalFixtureId)
-                  ? updated
-                  : f
-              )
-            : [updated, ...prev];
-        });
-      } catch {
-        // ignore
-      }
-    });
-    return () => es.close();
-  }, []);
+                ? updated
+                : f
+            )
+          : [updated, ...prev];
+      });
+    },
+    fetchResults
+  );
 
   const completed = fixtures.filter((f) => f.status === "COMPLETED");
 

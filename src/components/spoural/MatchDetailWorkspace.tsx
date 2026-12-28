@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { SportScorecard } from "@/components/spoural/SportScorecard";
 import { Badge, Button, Card, Input, Select } from "@/components/ui/primitives";
+import { useLiveMatchRealtime } from "@/lib/use-spoural-realtime";
 import type { Fixture, FixtureCategory, FixtureStatus } from "@/types";
 
 interface ScoreHistoryRow {
@@ -85,25 +86,15 @@ export function MatchDetailWorkspace({
   const [winner, setWinner] = useState(fixture.winner || "");
   const [timelineNote, setTimelineNote] = useState("");
 
-  // Subscribe to SSE updates for real-time reflection
-  useEffect(() => {
-    const es = new EventSource("/api/spoural/live/stream");
-    es.addEventListener("match_update", (ev) => {
-      try {
-        const updated = JSON.parse(ev.data) as Fixture;
-        if (
-          updated.id === fixture.id ||
-          (fixture.externalFixtureId &&
-            updated.externalFixtureId === fixture.externalFixtureId)
-        ) {
-          setFixture(updated);
-        }
-      } catch {
-        // ignore
-      }
-    });
-    return () => es.close();
-  }, [fixture.id, fixture.externalFixtureId]);
+  useLiveMatchRealtime((updated) => {
+    if (
+      updated.id === fixture.id ||
+      (fixture.externalFixtureId &&
+        updated.externalFixtureId === fixture.externalFixtureId)
+    ) {
+      setFixture(updated);
+    }
+  });
 
   useEffect(() => {
     if (!canScore) return;

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -14,6 +14,7 @@ import {
   Trophy,
 } from "lucide-react";
 import { Badge, Card } from "@/components/ui/primitives";
+import { useLiveMatchRealtime } from "@/lib/use-spoural-realtime";
 import type { Fixture } from "@/types";
 
 export function AimlTrackerView({
@@ -32,27 +33,18 @@ export function AimlTrackerView({
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
   const [search, setSearch] = useState("");
 
-  useEffect(() => {
-    const es = new EventSource("/api/spoural/live/stream");
-    es.addEventListener("match_update", (ev) => {
-      try {
-        const updated = JSON.parse(ev.data) as Fixture;
-        const merge = (list: Fixture[]) =>
-          list.map((f) =>
-            f.id === updated.id ||
-            (updated.externalFixtureId &&
-              f.externalFixtureId === updated.externalFixtureId)
-              ? { ...f, ...updated }
-              : f
-          );
-        setConfirmedState(merge);
-        setConditionalState(merge);
-      } catch {
-        // ignore
-      }
-    });
-    return () => es.close();
-  }, []);
+  useLiveMatchRealtime((updated) => {
+    const merge = (list: Fixture[]) =>
+      list.map((f) =>
+        f.id === updated.id ||
+        (updated.externalFixtureId &&
+          f.externalFixtureId === updated.externalFixtureId)
+          ? { ...f, ...updated }
+          : f
+      );
+    setConfirmedState(merge);
+    setConditionalState(merge);
+  });
 
   const allSports = useMemo(() => {
     const set = new Set<string>();

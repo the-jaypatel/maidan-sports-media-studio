@@ -19,6 +19,7 @@ import type {
   OfficialLeaderboardSnapshot,
   OfficialStandingRow,
 } from "@/lib/official-spoural-sync";
+import { useLeaderboardRealtime } from "@/lib/use-spoural-realtime";
 
 type BoardTab = "OVERALL" | "SPORTS" | "CULTURAL";
 
@@ -31,68 +32,37 @@ export default function PublicLeaderboardPage() {
   const [justUpdated, setJustUpdated] = useState(false);
   const lastHashRef = useRef<string>("");
 
+  const fetchLatest = async () => {
+    const r = await fetch("/api/spoural/official-leaderboard", {
+      cache: "no-store",
+    });
+    if (!r.ok) return;
+    const d = (await r.json()) as OfficialLeaderboardSnapshot;
+    if (lastHashRef.current && d.snapshotHash !== lastHashRef.current) {
+      setJustUpdated(true);
+      setTimeout(() => setJustUpdated(false), 2500);
+    }
+    lastHashRef.current = d.snapshotHash;
+    setSnapshot(d);
+    setLoading(false);
+  };
+
   useEffect(() => {
-    let active = true;
-
-    // Initial HTTP fetch for immediate first paint
-    fetch("/api/spoural/official-leaderboard", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: OfficialLeaderboardSnapshot | null) => {
-        if (active && d) {
-          lastHashRef.current = d.snapshotHash;
-          setSnapshot(d);
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
-    // Subscribe to server-sent events for automatic browser updates without reloading
-    const es = new EventSource("/api/spoural/official-leaderboard/stream");
-
-    es.addEventListener("update", (ev) => {
-      if (!active) return;
-      try {
-        const next = JSON.parse(ev.data) as OfficialLeaderboardSnapshot;
-        if (lastHashRef.current && next.snapshotHash !== lastHashRef.current) {
-          setJustUpdated(true);
-          setTimeout(() => setJustUpdated(false), 2500);
-        }
-        lastHashRef.current = next.snapshotHash;
-        setSnapshot(next);
-        setLoading(false);
-      } catch {
-        // ignore malformed event
-      }
-    });
-
-    es.addEventListener("status", (ev) => {
-      if (!active) return;
-      try {
-        const next = JSON.parse(ev.data) as OfficialLeaderboardSnapshot;
-        setSnapshot(next);
-      } catch {
-        // ignore
-      }
-    });
-
-    es.onerror = () => {
-      if (!active) return;
-      setSnapshot((prev) =>
-        prev
-          ? {
-              ...prev,
-              syncBadge: "CONNECTION_DELAYED",
-            }
-          : prev
-      );
-    };
-
-    return () => {
-      active = false;
-      es.close();
-    };
+    fetchLatest().finally(() => setLoading(false));
   }, []);
+
+  useLeaderboardRealtime(
+    (next) => {
+      if (lastHashRef.current && next.snapshotHash !== lastHashRef.current) {
+        setJustUpdated(true);
+        setTimeout(() => setJustUpdated(false), 2500);
+      }
+      lastHashRef.current = next.snapshotHash;
+      setSnapshot(next);
+      setLoading(false);
+    },
+    fetchLatest
+  );
 
   const rows: OfficialStandingRow[] =
     tab === "SPORTS"
