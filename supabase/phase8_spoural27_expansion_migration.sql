@@ -20,8 +20,11 @@ create index if not exists idx_media_items_publish_status on public.media_items(
 create index if not exists idx_media_items_spoural_collection on public.media_items(spoural_collection);
 
 -- Restrict student/member visibility to PUBLISHED media only (or own uploads for Media Team)
+drop policy if exists "Active members can read media" on public.media_items;
+drop policy if exists "Authenticated users can read media" on public.media_items;
 drop policy if exists "Active members can read media_items" on public.media_items;
 drop policy if exists "Authenticated users can read media_items" on public.media_items;
+drop policy if exists "Curated media visibility by role and publish_status" on public.media_items;
 create policy "Curated media visibility by role and publish_status"
   on public.media_items for select
   to authenticated
