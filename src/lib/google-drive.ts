@@ -112,6 +112,80 @@ export async function ensureMaidanRootFolder(
   return { folderId: createRes.data.id, created: true };
 }
 
+function escapeDriveQueryValue(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+const inFlightFolderLookups = new Map<
+  string,
+  Promise<{ folderId: string; created: boolean }>
+>();
+
+/**
+ * Idempotently finds or creates a subfolder inside `parentFolderId` in Google Drive.
+ * Never deletes or overwrites existing folders. Coalesces concurrent lookups for the same folder.
+ */
+export async function ensureDriveFolder(
+  name: string,
+  parentFolderId: string
+): Promise<{ folderId: string; created: boolean }> {
+  if (!isGoogleDriveConfigured()) {
+    throw new Error("Google Drive OAuth credentials are not configured.");
+  }
+
+  const trimmed = name.trim();
+  if (!trimmed) {
+    return { folderId: parentFolderId, created: false };
+  }
+
+  const cacheKey = `${parentFolderId}::${trimmed}`;
+  const existingPromise = inFlightFolderLookups.get(cacheKey);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const lookupPromise = (async () => {
+    const drive = getDriveClient();
+    const escapedName = escapeDriveQueryValue(trimmed);
+    const escapedParent = escapeDriveQueryValue(parentFolderId);
+
+    const searchRes = await drive.files.list({
+      q: `mimeType = 'application/vnd.google-apps.folder' and name = '${escapedName}' and '${escapedParent}' in parents and trashed = false`,
+      fields: "files(id, name)",
+      spaces: "drive",
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+      pageSize: 5,
+    });
+
+    const existing = searchRes.data.files?.[0];
+    if (existing?.id) {
+      return { folderId: existing.id, created: false };
+    }
+
+    const createRes = await drive.files.create({
+      requestBody: {
+        name: trimmed,
+        mimeType: "application/vnd.google-apps.folder",
+        parents: [parentFolderId],
+      },
+      fields: "id, name",
+      supportsAllDrives: true,
+    });
+
+    if (!createRes.data.id) {
+      throw new Error(`Failed to create Drive folder "${trimmed}".`);
+    }
+
+    return { folderId: createRes.data.id, created: true };
+  })().finally(() => {
+    inFlightFolderLookups.delete(cacheKey);
+  });
+
+  inFlightFolderLookups.set(cacheKey, lookupPromise);
+  return lookupPromise;
+}
+
 export function computeWarningLevel(
   usagePercent: number | null,
   threshold80 = 80,
@@ -166,6 +240,47 @@ export async function getDriveQuotaFromApi(): Promise<{
   }
 }
 
+function isTransientError(err: unknown): boolean {
+  const msg =
+    err instanceof Error
+      ? `${err.name} ${err.message}`.toLowerCase()
+      : String(err).toLowerCase();
+  const status = (err as { status?: number; code?: number; response?: { status?: number } })
+    ?.response?.status ?? (err as { status?: number })?.status;
+  if (typeof status === "number") {
+    return status === 429 || status >= 500;
+  }
+  return (
+    msg.includes("fetch failed") ||
+    msg.includes("econnreset") ||
+    msg.includes("etimedout") ||
+    msg.includes("socket") ||
+    msg.includes("network") ||
+    msg.includes("timeout") ||
+    msg.includes("aborted")
+  );
+}
+
+async function withTransientRetry<T>(
+  fn: () => Promise<T>,
+  maxAttempts = 3
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= maxAttempts || !isTransientError(err)) {
+        throw err;
+      }
+      const delayMs = Math.min(3000, 300 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 250);
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+  throw lastErr;
+}
+
 export async function createResumableUploadSession(params: {
   fileName: string;
   mimeType: string;
@@ -177,54 +292,59 @@ export async function createResumableUploadSession(params: {
     throw new Error("Google Drive OAuth credentials are not configured.");
   }
 
-  const auth = getDriveAuth();
-  const tokenRes = await auth.getAccessToken();
-  const accessToken = tokenRes.token;
-  if (!accessToken) {
-    throw new Error("Failed to obtain Google Drive OAuth access token.");
-  }
-
-  const parentFolderId =
-    params.folderId || process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID!;
-
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${accessToken}`,
-    "Content-Type": "application/json; charset=UTF-8",
-    "X-Upload-Content-Type": params.mimeType,
-    "X-Upload-Content-Length": String(params.fileSizeBytes),
-  };
-
-  if (params.origin) {
-    headers["Origin"] = params.origin;
-  }
-
-  const initRes = await fetch(
-    "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true",
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        name: params.fileName,
-        parents: [parentFolderId],
-      }),
+  return withTransientRetry(async () => {
+    const auth = getDriveAuth();
+    const tokenRes = await auth.getAccessToken();
+    const accessToken = tokenRes.token;
+    if (!accessToken) {
+      throw new Error("Failed to obtain Google Drive OAuth access token.");
     }
-  );
 
-  if (!initRes.ok) {
-    const errText = await initRes.text().catch(() => "");
-    throw new Error(
-      `Google Drive resumable session failed (${initRes.status}): ${errText}`
+    const parentFolderId =
+      params.folderId || process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID!;
+
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json; charset=UTF-8",
+      "X-Upload-Content-Type": params.mimeType,
+      "X-Upload-Content-Length": String(params.fileSizeBytes),
+    };
+
+    if (params.origin) {
+      headers["Origin"] = params.origin;
+    }
+
+    const initRes = await fetch(
+      "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true",
+      {
+        method: "POST",
+        headers,
+        signal: AbortSignal.timeout(20000),
+        body: JSON.stringify({
+          name: params.fileName,
+          parents: [parentFolderId],
+        }),
+      }
     );
-  }
 
-  const uploadUrl = initRes.headers.get("location");
-  if (!uploadUrl) {
-    throw new Error(
-      "Google Drive did not return a resumable upload session URL."
-    );
-  }
+    if (!initRes.ok) {
+      const errText = await initRes.text().catch(() => "");
+      const err = new Error(
+        `Google Drive resumable session failed (${initRes.status}): ${errText}`
+      ) as Error & { status?: number };
+      err.status = initRes.status;
+      throw err;
+    }
 
-  return { uploadUrl };
+    const uploadUrl = initRes.headers.get("location");
+    if (!uploadUrl) {
+      throw new Error(
+        "Google Drive did not return a resumable upload session URL."
+      );
+    }
+
+    return { uploadUrl };
+  });
 }
 
 export async function verifyDriveFile(driveFileId: string): Promise<{
@@ -242,12 +362,14 @@ export async function verifyDriveFile(driveFileId: string): Promise<{
   }
 
   const drive = getDriveClient();
-  const res = await drive.files.get({
-    fileId: driveFileId,
-    fields:
-      "id, name, mimeType, size, thumbnailLink, imageMediaMetadata(width, height), videoMediaMetadata(width, height, durationMillis)",
-    supportsAllDrives: true,
-  });
+  const res = await withTransientRetry(() =>
+    drive.files.get({
+      fileId: driveFileId,
+      fields:
+        "id, name, mimeType, size, thumbnailLink, imageMediaMetadata(width, height), videoMediaMetadata(width, height, durationMillis)",
+      supportsAllDrives: true,
+    })
+  );
 
   if (!res.data.id) {
     throw new Error("Uploaded file not found in Google Drive.");

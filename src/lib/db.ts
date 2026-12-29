@@ -62,7 +62,27 @@ export async function getStorageSettingsFromDb(): Promise<StorageSettings> {
   };
 }
 
-export async function getClubStorageQuotaFromDb(): Promise<StorageQuotaInfo> {
+declare global {
+  var __maidanQuotaCache:
+    | { data: StorageQuotaInfo; expiresAt: number }
+    | undefined;
+}
+
+export function invalidateClubStorageQuotaCache() {
+  globalThis.__maidanQuotaCache = undefined;
+}
+
+export async function getClubStorageQuotaFromDb(
+  forceRefresh = false
+): Promise<StorageQuotaInfo> {
+  if (
+    !forceRefresh &&
+    globalThis.__maidanQuotaCache &&
+    Date.now() < globalThis.__maidanQuotaCache.expiresAt
+  ) {
+    return globalThis.__maidanQuotaCache.data;
+  }
+
   const admin = createSupabaseAdminClient();
   const settings = await getStorageSettingsFromDb();
   const driveStatus = getGoogleDriveConfigStatus();
@@ -109,7 +129,7 @@ export async function getClubStorageQuotaFromDb(): Promise<StorageQuotaInfo> {
       ? Math.min(100, Math.round((usedBytes / totalBytes) * 1000) / 10)
       : null;
 
-  return {
+  const result: StorageQuotaInfo = {
     configured: driveStatus.configured,
     missingConfig: driveStatus.missing,
     totalBytes,
@@ -131,6 +151,13 @@ export async function getClubStorageQuotaFromDb(): Promise<StorageQuotaInfo> {
     designCount,
     totalFiles,
   };
+
+  globalThis.__maidanQuotaCache = {
+    data: result,
+    expiresAt: Date.now() + 60_000,
+  };
+
+  return result;
 }
 
 export async function getSportsCategoriesFromDb(): Promise<SportCategory[]> {
@@ -187,6 +214,7 @@ export async function getEventsFromDb(sport?: string | null): Promise<SportEvent
     slug: row.slug,
     sport: row.sport,
     sportId: row.sport_id ?? undefined,
+    eventType: row.event_type ?? "SPORTS",
     eventDate: row.event_date,
     venue: row.venue,
     description: row.description || "",
@@ -194,6 +222,11 @@ export async function getEventsFromDb(sport?: string | null): Promise<SportEvent
     coverUrl: row.cover_url ?? undefined,
     isPublicToClub: row.is_public_to_club,
     mediaCount: counts.get(row.id) || 0,
+    driveFolderId: row.drive_folder_id ?? undefined,
+    driveParentFolderId: row.drive_parent_folder_id ?? undefined,
+    driveSyncStatus: row.drive_sync_status ?? "PENDING",
+    driveSyncError: row.drive_sync_error ?? undefined,
+    driveLastSyncedAt: row.drive_last_synced_at ?? undefined,
     createdBy: row.created_by || "",
     createdAt: row.created_at,
   }));
@@ -278,6 +311,7 @@ export async function getMediaFromDb(filters?: {
       downloadUrl: `/api/media/${row.id}/download`,
       eventId: row.event_id ?? undefined,
       eventTitle: eventTitle ?? undefined,
+      fixtureId: row.fixture_id ?? undefined,
       sport: row.sport || eventSport || undefined,
       sportId: row.sport_id ?? undefined,
       uploadedBy: row.uploaded_by || "",

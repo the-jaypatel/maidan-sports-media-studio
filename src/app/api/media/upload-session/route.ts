@@ -5,6 +5,7 @@ import {
   getClubStorageQuotaFromDb,
   getStorageSettingsFromDb,
 } from "@/lib/db";
+import { resolveUploadTargetFolder } from "@/lib/drive-folders";
 import {
   createResumableUploadSession,
   getGoogleDriveConfigStatus,
@@ -13,12 +14,17 @@ import { canUploadMedia } from "@/lib/rbac";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 
 const sessionSchema = z.object({
-  fileName: z.string().min(1),
+  fileName: z.string().min(1).optional(),
   mimeType: z.string().min(3),
-  fileSizeBytes: z.number().int().positive(),
+  fileSizeBytes: z.number().int().positive().optional(),
   fileHash: z.string().optional(),
   batchTotalBytes: z.number().int().positive().optional(),
   batchHasVideo: z.boolean().optional(),
+  eventId: z.string().optional(),
+  sport: z.string().optional(),
+  fixtureId: z.string().optional(),
+  cachedTargetFolderId: z.string().optional(),
+  resolveFolderOnly: z.boolean().optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -60,7 +66,31 @@ export async function POST(req: NextRequest) {
       fileHash,
       batchTotalBytes,
       batchHasVideo,
+      eventId,
+      sport,
+      fixtureId,
+      cachedTargetFolderId,
+      resolveFolderOnly,
     } = parsed.data;
+
+    if (resolveFolderOnly) {
+      const targetFolderId =
+        cachedTargetFolderId ||
+        (await resolveUploadTargetFolder({
+          eventId,
+          sport,
+          fixtureId,
+          mimeType,
+        }));
+      return NextResponse.json({ targetFolderId });
+    }
+
+    if (!fileName || !fileSizeBytes) {
+      return NextResponse.json(
+        { error: "Invalid upload session request." },
+        { status: 400 }
+      );
+    }
 
     const isVideo = mimeType.startsWith("video/");
     const isImage = mimeType.startsWith("image/");
@@ -147,14 +177,24 @@ export async function POST(req: NextRequest) {
       process.env.NEXT_PUBLIC_APP_URL ||
       new URL(req.url).origin;
 
+    const targetFolderId =
+      cachedTargetFolderId ||
+      (await resolveUploadTargetFolder({
+        eventId,
+        sport,
+        fixtureId,
+        mimeType,
+      }));
+
     const { uploadUrl } = await createResumableUploadSession({
       fileName,
       mimeType,
       fileSizeBytes,
+      folderId: targetFolderId || undefined,
       origin,
     });
 
-    return NextResponse.json({ uploadUrl });
+    return NextResponse.json({ uploadUrl, targetFolderId });
   } catch (err) {
     return NextResponse.json(
       {

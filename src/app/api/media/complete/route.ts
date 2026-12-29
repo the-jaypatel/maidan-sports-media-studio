@@ -1,16 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireApiAuth, writeSupabaseAuditLog } from "@/lib/auth";
-import { getClubStorageQuotaFromDb } from "@/lib/db";
+import { invalidateClubStorageQuotaCache } from "@/lib/db";
 import { verifyDriveFile } from "@/lib/google-drive";
 import { canUploadMedia } from "@/lib/rbac";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 
 const completeSchema = z.object({
   driveFileId: z.string().min(4),
+  driveFolderId: z.string().optional(),
   title: z.string().min(1).optional(),
   description: z.string().optional(),
   eventId: z.string().optional(),
+  fixtureId: z.string().optional(),
   sport: z.string().optional(),
   sportId: z.string().optional(),
   tags: z.array(z.string()).optional(),
@@ -64,33 +66,54 @@ export async function POST(req: NextRequest) {
     const driveFile = await verifyDriveFile(parsed.data.driveFileId);
     const isVideo = driveFile.mimeType.startsWith("video/");
 
-    const { data: inserted, error } = await admin
+    const baseMediaPayload = {
+      title: (
+        parsed.data.title || driveFile.name.replace(/\.[^.]+$/, "")
+      ).trim(),
+      description: parsed.data.description?.trim() || null,
+      type: isVideo ? "VIDEO" : "PHOTO",
+      mime_type: driveFile.mimeType,
+      file_size_bytes: driveFile.sizeBytes,
+      width: driveFile.width ?? null,
+      height: driveFile.height ?? null,
+      duration_seconds: driveFile.durationSeconds ?? null,
+      drive_file_id: driveFile.id,
+      file_hash: parsed.data.fileHash ?? null,
+      thumbnail_url: `/api/media/pending/stream`,
+      preview_url: `/api/media/pending/stream`,
+      download_url: `/api/media/pending/download`,
+      event_id: parsed.data.eventId || null,
+      sport: parsed.data.sport || null,
+      sport_id: parsed.data.sportId || null,
+      uploaded_by: user.id,
+      tags: parsed.data.tags ?? [],
+      is_featured: false,
+    };
+
+    let { data: inserted, error } = await admin
       .from("media_items")
       .insert({
-        title: (
-          parsed.data.title || driveFile.name.replace(/\.[^.]+$/, "")
-        ).trim(),
-        description: parsed.data.description?.trim() || null,
-        type: isVideo ? "VIDEO" : "PHOTO",
-        mime_type: driveFile.mimeType,
-        file_size_bytes: driveFile.sizeBytes,
-        width: driveFile.width ?? null,
-        height: driveFile.height ?? null,
-        duration_seconds: driveFile.durationSeconds ?? null,
-        drive_file_id: driveFile.id,
-        file_hash: parsed.data.fileHash ?? null,
-        thumbnail_url: `/api/media/pending/stream`,
-        preview_url: `/api/media/pending/stream`,
-        download_url: `/api/media/pending/download`,
-        event_id: parsed.data.eventId || null,
-        sport: parsed.data.sport || null,
-        sport_id: parsed.data.sportId || null,
-        uploaded_by: user.id,
-        tags: parsed.data.tags ?? [],
-        is_featured: false,
+        ...baseMediaPayload,
+        drive_folder_id: parsed.data.driveFolderId ?? null,
+        fixture_id: parsed.data.fixtureId || null,
       })
       .select("*")
       .single();
+
+    // Schema-resilient fallback if Phase 11 columns are not yet applied in Supabase
+    if (
+      error &&
+      (error.message.includes("fixture_id") ||
+        error.message.includes("drive_folder_id"))
+    ) {
+      const retry = await admin
+        .from("media_items")
+        .insert(baseMediaPayload)
+        .select("*")
+        .single();
+      inserted = retry.data;
+      error = retry.error;
+    }
 
     if (error || !inserted) {
       return NextResponse.json(
@@ -124,7 +147,8 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    const quota = await getClubStorageQuotaFromDb();
+    invalidateClubStorageQuotaCache();
+
     return NextResponse.json(
       {
         item: {
@@ -150,7 +174,6 @@ export async function POST(req: NextRequest) {
           isFeatured: false,
           createdAt: inserted.created_at,
         },
-        quota,
       },
       { status: 201 }
     );

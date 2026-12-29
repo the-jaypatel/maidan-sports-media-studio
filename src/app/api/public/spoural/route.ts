@@ -5,16 +5,39 @@ import {
   getMediaFromDb,
 } from "@/lib/db";
 import { sanitizePublicFixture } from "@/lib/live-match-bus";
+import {
+  getOfficialSpouralLeaderboard,
+  mapOfficialMatchToFixture,
+} from "@/lib/official-spoural-sync";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 
+declare global {
+  var __maidanPublicSpouralCache:
+    | { payload: Record<string, unknown>; expiresAt: number }
+    | undefined;
+}
+
 export async function GET() {
+  if (
+    globalThis.__maidanPublicSpouralCache &&
+    Date.now() < globalThis.__maidanPublicSpouralCache.expiresAt
+  ) {
+    return NextResponse.json(globalThis.__maidanPublicSpouralCache.payload, {
+      headers: {
+        "Cache-Control": "public, s-maxage=10, stale-while-revalidate=30",
+      },
+    });
+  }
+
   const admin = createSupabaseAdminClient();
 
-  const [fixturesRes, culturalRes, allMedia] = await Promise.all([
-    getMasterAimlFixturesFromDbOrCsv(),
-    getCulturalEventsFromDb(),
-    getMediaFromDb({ sort: "newest" }),
-  ]);
+  const [fixturesRes, culturalRes, allMedia, officialSnapshot] =
+    await Promise.all([
+      getMasterAimlFixturesFromDbOrCsv(),
+      getCulturalEventsFromDb(),
+      getMediaFromDb({ sort: "newest" }),
+      getOfficialSpouralLeaderboard(false),
+    ]);
 
   // MAIDAN public scope: confirmed AIML fixtures only (conditional remain separate on /spoural/aiml)
   const confirmedAimlFixtures = fixturesRes.fixtures.filter(
@@ -23,6 +46,20 @@ export async function GET() {
   const conditionalAimlCount = fixturesRes.fixtures.filter(
     (f) => Boolean(f.isConditional)
   ).length;
+
+  // Merge official spoural.in AIML matches without overwriting MAIDAN-managed fixtures
+  const maidanExtIds = new Set(
+    confirmedAimlFixtures.map((f) => f.externalFixtureId || f.id)
+  );
+  const officialAimlFixtures = officialSnapshot.matches
+    .filter((m) => m.isAiml)
+    .map(mapOfficialMatchToFixture)
+    .filter((f) => !maidanExtIds.has(f.id));
+
+  const mergedPublicFixtures = [
+    ...officialAimlFixtures,
+    ...confirmedAimlFixtures,
+  ];
 
   // Cultural scope: only events with verified AIML participation evidence
   const verifiedAimlCultural = culturalRes.events.filter(
@@ -115,13 +152,32 @@ export async function GET() {
     }
   }
 
-  return NextResponse.json({
-    fixtures: confirmedAimlFixtures.map(sanitizePublicFixture),
+  const payload = {
+    fixtures: mergedPublicFixtures.map(sanitizePublicFixture),
     conditionalAimlCount,
     culturalEvents: verifiedAimlCultural,
+    officialSyncMeta: {
+      sourceUrl: officialSnapshot.sourceUrl,
+      syncBadge: officialSnapshot.syncBadge,
+      isStale: officialSnapshot.isStale,
+      lastSuccessAt: officialSnapshot.lastSuccessAt,
+      lastError: officialSnapshot.lastError,
+      aimlAnalytics: officialSnapshot.aimlAnalytics,
+    },
     standings,
     hallOfFame,
     announcements,
     media: publishedMedia,
+  };
+
+  globalThis.__maidanPublicSpouralCache = {
+    payload,
+    expiresAt: Date.now() + 10_000, // 10s edge/server cache for fast public navigation
+  };
+
+  return NextResponse.json(payload, {
+    headers: {
+      "Cache-Control": "public, s-maxage=10, stale-while-revalidate=30",
+    },
   });
 }

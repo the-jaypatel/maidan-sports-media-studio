@@ -83,10 +83,15 @@ export default function PublicResultsPage() {
                     className="block"
                   >
                     <Card className="p-5 space-y-2 hover:border-[#FF5A1F]/40 transition-colors">
-                      <div className="flex justify-between">
-                        <Badge variant="orange">
-                          {f.sport} {f.categoryDetail || f.category}
-                        </Badge>
+                      <div className="flex justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="orange">
+                            {f.sport} {f.categoryDetail || f.category}
+                          </Badge>
+                          {f.sourceDocument === "Official spoural.in API" && (
+                            <Badge variant="success">Official spoural.in</Badge>
+                          )}
+                        </div>
                         <Badge variant="success">COMPLETED</Badge>
                       </div>
                       <h3 className="font-display text-2xl font-bold uppercase text-white">

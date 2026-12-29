@@ -2,12 +2,20 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { CalendarDays, MapPin, Plus, Tag, X } from "lucide-react";
+import {
+  CalendarDays,
+  ExternalLink,
+  FolderSync,
+  MapPin,
+  Plus,
+  Tag,
+  X,
+} from "lucide-react";
 import { useSession } from "@/components/providers/SessionContext";
 import { Badge, Button, Card, Input, Select } from "@/components/ui/primitives";
 import { canCreateOrEditEvents } from "@/lib/rbac";
 import { formatDate } from "@/lib/utils";
-import type { SportCategory, SportEvent } from "@/types";
+import type { EventType, SportCategory, SportEvent } from "@/types";
 
 export default function EventsPage() {
   const { user } = useSession();
@@ -21,11 +29,17 @@ export default function EventsPage() {
 
   const [title, setTitle] = useState("");
   const [sport, setSport] = useState("Cricket");
+  const [eventType, setEventType] = useState<EventType>("SPORTS");
   const [eventDate, setEventDate] = useState("");
+  const [eventTime, setEventTime] = useState("");
   const [venue, setVenue] = useState("MAIDAN Central Ground");
   const [description, setDescription] = useState("");
+  const [coverUrl, setCoverUrl] = useState("");
   const [newSportName, setNewSportName] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -64,6 +78,8 @@ export default function EventsPage() {
 
   async function handleCreateEvent(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting) return;
+    setCreateError(null);
     setSubmitting(true);
     try {
       const selectedCat = sports.find((s) => s.name === sport);
@@ -74,18 +90,29 @@ export default function EventsPage() {
           title,
           sport,
           sportId: selectedCat?.id,
+          eventType,
           eventDate,
+          eventTime: eventTime || undefined,
           venue,
           description,
+          coverUrl: coverUrl || undefined,
           isPublicToClub: true,
         }),
       });
-      if (res.ok) {
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.event) {
         setShowCreate(false);
         setTitle("");
+        setEventTime("");
+        setCoverUrl("");
         setDescription("");
+        setSyncMessage(`Event "${json.event.title}" created successfully.`);
         await loadData();
+      } else {
+        setCreateError(json.error || "Failed to create event.");
       }
+    } catch {
+      setCreateError("Network error while creating event.");
     } finally {
       setSubmitting(false);
     }
@@ -111,6 +138,56 @@ export default function EventsPage() {
     }
   }
 
+  async function handleSyncEventFolder(evt: SportEvent) {
+    setSyncingId(evt.id);
+    setSyncMessage(null);
+    try {
+      const res = await fetch("/api/admin/drive-folders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "sync_event",
+          eventId: evt.id,
+          sport: evt.sport,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.synced) {
+        setSyncMessage(`Synced Drive folders for "${evt.title}".`);
+      } else {
+        setSyncMessage(
+          `Drive sync warning for "${evt.title}": ${json.error || "Check Drive OAuth"}`
+        );
+      }
+      await loadData();
+    } finally {
+      setSyncingId(null);
+    }
+  }
+
+  async function handleReconcileAllFolders() {
+    setSyncingId("ALL");
+    setSyncMessage(null);
+    try {
+      const res = await fetch("/api/admin/drive-folders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reconcile_all" }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.summary) {
+        setSyncMessage(
+          `Reconciled ${json.summary.total} events (${json.summary.synced} synced, ${json.summary.failed} failed).`
+        );
+      } else {
+        setSyncMessage(json.error || "Failed to reconcile Drive folders.");
+      }
+      await loadData();
+    } finally {
+      setSyncingId(null);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -119,16 +196,24 @@ export default function EventsPage() {
             AIML DEPARTMENT • TOURNAMENTS &amp; SPORTS
           </Badge>
           <h1 className="font-display text-4xl font-extrabold uppercase text-white">
-            Events & Sports
+            Events &amp; Sports Galleries
           </h1>
           <p className="text-sm text-zinc-400">
-            Organised sports coverage across MAIDAN tournaments and athletic
-            meets.
+            Organised sports coverage across MAIDAN tournaments, meetups, and
+            Google Drive event folders.
           </p>
         </div>
 
         {allowCreate && (
           <div className="flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              disabled={syncingId === "ALL"}
+              onClick={handleReconcileAllFolders}
+            >
+              <FolderSync className="h-4 w-4" />
+              {syncingId === "ALL" ? "Reconciling..." : "Reconcile Drive Folders"}
+            </Button>
             <Button variant="secondary" onClick={() => setShowAddSport(true)}>
               <Tag className="h-4 w-4" />
               Add Sport Category
@@ -140,6 +225,12 @@ export default function EventsPage() {
           </div>
         )}
       </div>
+
+      {syncMessage && (
+        <Card className="p-3 border-[#FF5A1F]/30 bg-[#FF5A1F]/10 text-xs text-zinc-200">
+          {syncMessage}
+        </Card>
+      )}
 
       {/* Sport Category Filter Pills */}
       <div className="flex flex-wrap gap-2">
@@ -231,15 +322,58 @@ export default function EventsPage() {
                   </p>
                 </div>
 
-                <div className="mt-5 pt-4 border-t border-zinc-800/80 flex items-center justify-between">
-                  <span className="text-xs font-semibold text-zinc-300">
-                    {evt.mediaCount} media item(s)
-                  </span>
-                  <Link href={`/media?eventId=${evt.id}`}>
-                    <Button variant="secondary" size="sm">
-                      Open Gallery →
-                    </Button>
-                  </Link>
+                <div className="mt-5 pt-4 border-t border-zinc-800/80 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-zinc-300">
+                      {evt.mediaCount} media item(s)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Badge
+                        variant={
+                          evt.driveSyncStatus === "SYNCED"
+                            ? "success"
+                            : evt.driveSyncStatus === "FAILED"
+                              ? "danger"
+                              : "warning"
+                        }
+                      >
+                        Drive: {evt.driveSyncStatus || "PENDING"}
+                      </Badge>
+                      {evt.driveFolderId && (
+                        <a
+                          href={`https://drive.google.com/drive/folders/${evt.driveFolderId}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-[#FF7A47] hover:text-white font-semibold"
+                        >
+                          Drive Folder
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {allowCreate && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={syncingId === evt.id}
+                        onClick={() => handleSyncEventFolder(evt)}
+                      >
+                        <FolderSync className="h-3.5 w-3.5" />
+                        {syncingId === evt.id
+                          ? "Syncing..."
+                          : evt.driveSyncStatus === "FAILED"
+                            ? "Retry Drive Sync"
+                            : "Sync Drive Folder"}
+                      </Button>
+                    )}
+                    <Link href={`/media?eventId=${evt.id}`}>
+                      <Button variant="secondary" size="sm">
+                        Open Gallery →
+                      </Button>
+                    </Link>
+                  </div>
                 </div>
               </div>
             </Card>
@@ -273,7 +407,20 @@ export default function EventsPage() {
                   onChange={(e) => setTitle(e.target.value)}
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-zinc-400 mb-1">
+                    Event Type
+                  </label>
+                  <Select
+                    value={eventType}
+                    onChange={(e) => setEventType(e.target.value as EventType)}
+                  >
+                    <option value="SPORTS">Sports Tournament</option>
+                    <option value="MEETUP">Meetup / Tech Event</option>
+                    <option value="OTHER">Other Event</option>
+                  </Select>
+                </div>
                 <div>
                   <label className="block text-xs font-semibold uppercase text-zinc-400 mb-1">
                     Sport Category
@@ -301,6 +448,33 @@ export default function EventsPage() {
                   />
                 </div>
               </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-zinc-400 mb-1">
+                    Event Time (Optional)
+                  </label>
+                  <Input
+                    placeholder="e.g. 9:30 AM"
+                    value={eventTime}
+                    onChange={(e) => setEventTime(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-zinc-400 mb-1">
+                    Cover Image URL (Optional)
+                  </label>
+                  <Input
+                    placeholder="https://... or /samples/cricket-cpl.svg"
+                    value={coverUrl}
+                    onChange={(e) => setCoverUrl(e.target.value)}
+                  />
+                </div>
+              </div>
+              {createError && (
+                <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                  {createError}
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold uppercase text-zinc-400 mb-1">
                   Venue

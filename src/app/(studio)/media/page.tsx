@@ -11,7 +11,13 @@ import {
   Search,
   Trash2,
   X,
+  ZoomIn,
 } from "lucide-react";
+import {
+  FullscreenMediaViewer,
+  ResponsiveMediaThumb,
+  withPreviewWidth,
+} from "@/components/media/MediaPreview";
 import { useSession } from "@/components/providers/SessionContext";
 import { Badge, Button, Card, Input, Select } from "@/components/ui/primitives";
 import {
@@ -40,9 +46,17 @@ function MediaLibraryContent() {
   const [dateTo, setDateTo] = useState("");
   const [sortBy, setSortBy] = useState<"newest" | "oldest" | "name">("newest");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [visibleCount, setVisibleCount] = useState(24);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search), 300);
+    return () => clearTimeout(t);
+  }, [search]);
 
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<MediaItem | null>(null);
+  const [fullscreenItem, setFullscreenItem] = useState<MediaItem | null>(null);
   const [downloadFormat, setDownloadFormat] = useState<
     "original" | "jpeg" | "png"
   >("original");
@@ -58,7 +72,7 @@ function MediaLibraryContent() {
       if (dateFrom) qs.set("dateFrom", dateFrom);
       if (dateTo) qs.set("dateTo", dateTo);
       if (sortBy) qs.set("sort", sortBy);
-      if (search.trim()) qs.set("search", search.trim());
+      if (debouncedSearch.trim()) qs.set("search", debouncedSearch.trim());
 
       const [mRes, eRes, sRes] = await Promise.all([
         fetch(`/api/media?${qs.toString()}`, { cache: "no-store" }),
@@ -68,6 +82,7 @@ function MediaLibraryContent() {
       if (mRes.ok) {
         const mData = await mRes.json();
         setItems(mData.items || []);
+        setVisibleCount(24);
       }
       if (eRes.ok) {
         const eData = await eRes.json();
@@ -80,7 +95,7 @@ function MediaLibraryContent() {
     } finally {
       setLoading(false);
     }
-  }, [typeFilter, eventFilter, sportFilter, dateFrom, dateTo, sortBy, search]);
+  }, [typeFilter, eventFilter, sportFilter, dateFrom, dateTo, sortBy, debouncedSearch]);
 
   useEffect(() => {
     loadData();
@@ -298,7 +313,7 @@ function MediaLibraryContent() {
         </Card>
       ) : viewMode === "grid" ? (
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-5">
-          {items.map((item) => (
+          {items.slice(0, visibleCount).map((item) => (
             <Card
               key={item.id}
               className="overflow-hidden flex flex-col group hover:border-[#FF5A1F]/50 transition-all"
@@ -306,7 +321,7 @@ function MediaLibraryContent() {
               <button
                 type="button"
                 onClick={() => setSelected(item)}
-                className="relative aspect-[16/10] bg-zinc-950 overflow-hidden text-left cursor-pointer"
+                className="block w-full relative aspect-[16/10] bg-zinc-950 overflow-hidden text-left cursor-pointer"
               >
                 {item.type === "VIDEO" ? (
                   <div className="h-full w-full flex flex-col items-center justify-center bg-[#0D0D12] text-zinc-300 gap-2">
@@ -316,11 +331,10 @@ function MediaLibraryContent() {
                     </span>
                   </div>
                 ) : (
-                  <img
+                  <ResponsiveMediaThumb
                     src={item.thumbnailUrl}
                     alt={item.title}
-                    loading="lazy"
-                    className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    className="group-hover:scale-105 transition-transform duration-300"
                   />
                 )}
                 <div className="absolute top-3 left-3 flex gap-2">
@@ -388,7 +402,7 @@ function MediaLibraryContent() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/60">
-                {items.map((item) => (
+                {items.slice(0, visibleCount).map((item) => (
                   <tr key={item.id} className="hover:bg-zinc-900/40">
                     <td className="py-3 px-4">
                       <button
@@ -439,6 +453,18 @@ function MediaLibraryContent() {
         </Card>
       )}
 
+      {items.length > visibleCount && (
+        <div className="flex justify-center pt-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setVisibleCount((c) => c + 24)}
+          >
+            Load More ({items.length - visibleCount} remaining)
+          </Button>
+        </div>
+      )}
+
       {/* Fullscreen Preview & Details Modal */}
       {selected && (
         <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4">
@@ -462,7 +488,7 @@ function MediaLibraryContent() {
             </div>
 
             <div className="flex-1 overflow-y-auto grid grid-cols-1 lg:grid-cols-12">
-              <div className="lg:col-span-8 bg-zinc-950 flex items-center justify-center p-4 min-h-[340px]">
+              <div className="lg:col-span-8 bg-zinc-950 flex flex-col items-center justify-center p-4 min-h-[260px] sm:min-h-[340px] gap-3">
                 {selected.type === "VIDEO" ? (
                   <video
                     src={selected.previewUrl}
@@ -471,11 +497,26 @@ function MediaLibraryContent() {
                     className="max-h-[65vh] w-full rounded-xl bg-black"
                   />
                 ) : (
-                  <img
-                    src={selected.previewUrl}
-                    alt={selected.title}
-                    className="max-h-[65vh] w-auto rounded-xl object-contain"
-                  />
+                  <>
+                    <div
+                      onClick={() => setFullscreenItem(selected)}
+                      className="relative w-full flex items-center justify-center cursor-zoom-in"
+                    >
+                      <img
+                        src={withPreviewWidth(selected.previewUrl, 1600)}
+                        alt={selected.title}
+                        className="max-h-[60vh] max-w-full w-auto h-auto rounded-xl object-contain"
+                      />
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setFullscreenItem(selected)}
+                    >
+                      <ZoomIn className="h-3.5 w-3.5" />
+                      Full-Screen Preview &amp; Zoom
+                    </Button>
+                  </>
                 )}
               </div>
 
@@ -642,10 +683,11 @@ function MediaLibraryContent() {
                                 <Film className="h-5 w-5 text-[#FF5A1F]" />
                               </div>
                             ) : (
-                              <img
+                              <ResponsiveMediaThumb
                                 src={rel.thumbnailUrl}
                                 alt={rel.title}
-                                className="h-full w-full object-cover group-hover:scale-105 transition-transform"
+                                width={320}
+                                className="group-hover:scale-105 transition-transform"
                               />
                             )}
                           </button>
@@ -657,6 +699,18 @@ function MediaLibraryContent() {
             </div>
           </Card>
         </div>
+      )}
+
+      {fullscreenItem && (
+        <FullscreenMediaViewer
+          src={fullscreenItem.previewUrl}
+          alt={fullscreenItem.title}
+          type={fullscreenItem.type}
+          downloadUrl={
+            allowDownload ? fullscreenItem.downloadUrl : undefined
+          }
+          onClose={() => setFullscreenItem(null)}
+        />
       )}
     </div>
   );

@@ -68,6 +68,7 @@ export default function UserManagementPage() {
   const [requestRoles, setRequestRoles] = useState<Record<string, UserRole>>({});
   const [msg, setMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const [reviewingUserId, setReviewingUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
@@ -236,27 +237,41 @@ export default function UserManagementPage() {
     userId: string,
     decision: "APPROVED" | "REJECTED"
   ) {
+    if (reviewingUserId) return;
     setMsg("");
     setErrorMsg("");
-    const res = await fetch("/api/users", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "REVIEW_REGISTRATION",
-        userId,
-        decision,
-      }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      setMsg(
-        `Registration ${
-          decision === "APPROVED" ? "approved (Club Member • ACTIVE)" : "rejected"
-        } for ${data.user.email}.`
-      );
-      await load();
-    } else {
-      setErrorMsg(data.error || "Action failed.");
+    setReviewingUserId(userId);
+    try {
+      const res = await fetch("/api/users", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "REVIEW_REGISTRATION",
+          userId,
+          decision,
+        }),
+      });
+      if (res.status === 401) {
+        setErrorMsg("Your session has expired. Please sign in again.");
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.user) {
+        setMsg(
+          `Registration ${
+            decision === "APPROVED"
+              ? "approved (Club Member • ACTIVE)"
+              : "rejected"
+          } for ${data.user.email}.`
+        );
+        await load();
+      } else {
+        setErrorMsg(data.error || "Failed to process registration review.");
+      }
+    } catch {
+      setErrorMsg("Network error while reviewing registration.");
+    } finally {
+      setReviewingUserId(null);
     }
   }
 
@@ -489,18 +504,22 @@ export default function UserManagementPage() {
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <Button
                     size="sm"
+                    disabled={reviewingUserId === reg.id}
                     onClick={() => reviewRegistration(reg.id, "APPROVED")}
                   >
                     <Check className="h-3.5 w-3.5" />
-                    Approve (Club Member)
+                    {reviewingUserId === reg.id
+                      ? "Processing..."
+                      : "Approve (Club Member)"}
                   </Button>
                   <Button
                     size="sm"
                     variant="danger"
+                    disabled={reviewingUserId === reg.id}
                     onClick={() => reviewRegistration(reg.id, "REJECTED")}
                   >
                     <X className="h-3.5 w-3.5" />
-                    Reject
+                    {reviewingUserId === reg.id ? "Processing..." : "Reject"}
                   </Button>
                 </div>
               </div>

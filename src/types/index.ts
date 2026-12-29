@@ -59,12 +59,33 @@ export interface SportCategory {
   createdAt: string;
 }
 
+export type DriveSyncStatus = "PENDING" | "SYNCED" | "FAILED";
+export type EventType = "SPORTS" | "MEETUP" | "OTHER";
+
+export interface DriveFolderRecord {
+  id: string;
+  driveFolderId: string;
+  parentDriveFolderId: string;
+  folderName: string;
+  folderKind: "EVENT" | "SPORT" | "MATCH" | "SUBFOLDER";
+  eventId?: string;
+  sportId?: string;
+  sportName?: string;
+  fixtureId?: string;
+  matchLabel?: string;
+  syncStatus: DriveSyncStatus;
+  syncError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SportEvent {
   id: string;
   title: string;
   slug: string;
   sport: string;
   sportId?: string;
+  eventType?: EventType;
   eventDate: string;
   venue: string;
   description: string;
@@ -72,6 +93,11 @@ export interface SportEvent {
   coverUrl?: string;
   isPublicToClub: boolean;
   mediaCount: number;
+  driveFolderId?: string;
+  driveParentFolderId?: string;
+  driveSyncStatus?: DriveSyncStatus;
+  driveSyncError?: string;
+  driveLastSyncedAt?: string;
   createdBy: string;
   createdAt: string;
 }
@@ -101,6 +127,7 @@ export interface MediaItem {
   downloadUrl: string;
   eventId?: string;
   eventTitle?: string;
+  fixtureId?: string;
   sport?: string;
   sportId?: string;
   uploadedBy: string;

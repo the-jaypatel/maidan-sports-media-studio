@@ -415,6 +415,9 @@ export default function PublicLivePage() {
                               <Badge variant="muted">{f.matchNo}</Badge>
                             )}
                             <Badge variant="muted">{f.stageLabel}</Badge>
+                            {f.sourceDocument === "Official spoural.in API" && (
+                              <Badge variant="success">Official spoural.in</Badge>
+                            )}
                           </div>
                           {hasAiml && (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#FF7A47]">
@@ -497,9 +500,14 @@ export default function PublicLivePage() {
                   >
                     <Card className="p-4 border-emerald-500/30 bg-emerald-500/5 hover:border-emerald-500/60 transition-colors space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <Badge variant="orange">
-                          {f.sport} • {f.categoryDetail || f.category}
-                        </Badge>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="orange">
+                            {f.sport} • {f.categoryDetail || f.category}
+                          </Badge>
+                          {f.sourceDocument === "Official spoural.in API" && (
+                            <Badge variant="success">Official spoural.in</Badge>
+                          )}
+                        </div>
                         <Badge variant="success">COMPLETED</Badge>
                       </div>
                       <div className="text-sm font-bold text-white">

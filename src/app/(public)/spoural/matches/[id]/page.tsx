@@ -4,6 +4,10 @@ import { MatchDetailWorkspace } from "@/components/spoural/MatchDetailWorkspace"
 import { getCurrentUser } from "@/lib/auth";
 import { getMasterFixturesFromDbOrCsv } from "@/lib/db";
 import { sanitizePublicFixture } from "@/lib/live-match-bus";
+import {
+  getOfficialSpouralLeaderboard,
+  mapOfficialMatchToFixture,
+} from "@/lib/official-spoural-sync";
 import { canCreateOrEditEvents, canUpdateScores } from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
@@ -21,9 +25,19 @@ export default async function MatchDetailPage({
     getMasterFixturesFromDbOrCsv(),
   ]);
 
-  const found = masterRes.fixtures.find(
+  let found = masterRes.fixtures.find(
     (f) => f.id === decodedId || f.externalFixtureId === decodedId
   );
+
+  if (!found && decodedId.startsWith("spoural-in-")) {
+    const snap = await getOfficialSpouralLeaderboard(false);
+    const officialMatch = snap.matches.find(
+      (m) => `spoural-in-${m.id}` === decodedId
+    );
+    if (officialMatch) {
+      found = mapOfficialMatchToFixture(officialMatch);
+    }
+  }
 
   if (!found) {
     notFound();

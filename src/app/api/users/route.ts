@@ -40,7 +40,7 @@ export async function GET() {
     admin
       .from("profiles")
       .select(
-        "id, email, full_name, role, status, department, avatar_url, can_manage_members, created_at"
+        "id, email, full_name, role, status, department, sport_team, avatar_url, can_manage_members, reviewed_by, reviewed_at, created_at"
       )
       .order("created_at", { ascending: false }),
     admin
@@ -268,6 +268,113 @@ export async function PATCH(req: NextRequest) {
 
   try {
     const body = await req.json();
+
+    // 0. Review Self-Registration (SUPER_ADMIN only)
+    if (body.action === "REVIEW_REGISTRATION") {
+      if (user.role !== "SUPER_ADMIN") {
+        return NextResponse.json(
+          {
+            error:
+              "Forbidden: Only an active Super Admin can approve or reject registrations.",
+          },
+          { status: 403 }
+        );
+      }
+
+      const targetUserId = String(body.userId || "").trim();
+      const decision = body.decision as "APPROVED" | "REJECTED";
+      if (!targetUserId || !["APPROVED", "REJECTED"].includes(decision)) {
+        return NextResponse.json(
+          { error: "Invalid registration review payload." },
+          { status: 400 }
+        );
+      }
+
+      if (targetUserId === user.id) {
+        return NextResponse.json(
+          { error: "Forbidden: You cannot review your own account." },
+          { status: 403 }
+        );
+      }
+
+      const { data: targetRow, error: fetchErr } = await admin
+        .from("profiles")
+        .select(
+          "id, email, full_name, role, status, department, sport_team, avatar_url, can_manage_members, reviewed_by, reviewed_at, created_at"
+        )
+        .eq("id", targetUserId)
+        .maybeSingle();
+
+      if (fetchErr || !targetRow) {
+        return NextResponse.json(
+          { error: "Pending registration profile not found." },
+          { status: 404 }
+        );
+      }
+
+      if (targetRow.status !== "PENDING") {
+        return NextResponse.json(
+          {
+            error: `This registration has already been reviewed (current status: ${targetRow.status}).`,
+          },
+          { status: 409 }
+        );
+      }
+
+      const now = new Date().toISOString();
+      const nextStatus = decision === "APPROVED" ? "ACTIVE" : "REJECTED";
+
+      const updatePayload: Record<string, unknown> = {
+        status: nextStatus,
+        can_manage_members: false,
+        reviewed_by: user.id,
+        reviewed_at: now,
+        updated_at: now,
+      };
+      if (decision === "APPROVED") {
+        // Always enforce CLUB_MEMBER on self-registration approval
+        updatePayload.role = "CLUB_MEMBER";
+      }
+
+      const { data: updatedProfile, error: updateErr } = await admin
+        .from("profiles")
+        .update(updatePayload)
+        .eq("id", targetUserId)
+        .eq("status", "PENDING")
+        .select(
+          "id, email, full_name, role, status, department, sport_team, avatar_url, can_manage_members, reviewed_by, reviewed_at, created_at"
+        )
+        .single();
+
+      if (updateErr || !updatedProfile) {
+        return NextResponse.json(
+          {
+            error:
+              updateErr?.message || "Failed to update registration status.",
+          },
+          { status: 500 }
+        );
+      }
+
+      await writeSupabaseAuditLog({
+        actor: user,
+        action:
+          decision === "APPROVED" ? "APPROVE_REQUEST" : "REJECT_REQUEST",
+        targetType: "REGISTRATION",
+        targetId: updatedProfile.id,
+        targetName: updatedProfile.email,
+        details: {
+          decision,
+          previousStatus: targetRow.status,
+          newStatus: updatedProfile.status,
+          role: updatedProfile.role,
+        },
+      });
+
+      return NextResponse.json({
+        user: mapDbProfileToUserProfile(updatedProfile),
+      });
+    }
 
     // 1. Review Access Request
     if (body.action === "REVIEW_REQUEST") {

@@ -2,7 +2,10 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { Film, Image as ImageIcon } from "lucide-react";
-import { DetailSheet } from "@/components/ui/DetailSheet";
+import {
+  FullscreenMediaViewer,
+  ResponsiveMediaThumb,
+} from "@/components/media/MediaPreview";
 import {
   Badge,
   EmptyState,
@@ -29,6 +32,7 @@ const COLLECTIONS = [
 export default function PublicMediaWallPage() {
   const [items, setItems] = useState<MediaItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [eventFilter, setEventFilter] = useState("ALL");
   const [collection, setCollection] = useState("ALL");
   const [sport, setSport] = useState("");
   const [lightbox, setLightbox] = useState<MediaItem | null>(null);
@@ -40,9 +44,20 @@ export default function PublicMediaWallPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  const eventOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(items.map((m) => m.eventTitle).filter(Boolean) as string[])
+      ).sort(),
+    [items]
+  );
+
   const filtered = useMemo(
     () =>
       items.filter((m) => {
+        if (eventFilter !== "ALL" && m.eventTitle !== eventFilter) {
+          return false;
+        }
         if (collection !== "ALL" && m.spouralCollection !== collection) {
           return false;
         }
@@ -54,7 +69,7 @@ export default function PublicMediaWallPage() {
         }
         return true;
       }),
-    [items, collection, sport]
+    [items, eventFilter, collection, sport]
   );
 
   return (
@@ -71,7 +86,18 @@ export default function PublicMediaWallPage() {
         </p>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Select
+          value={eventFilter}
+          onChange={(e) => setEventFilter(e.target.value)}
+        >
+          <option value="ALL">All Event Galleries</option>
+          {eventOptions.map((evName) => (
+            <option key={evName} value={evName}>
+              {evName}
+            </option>
+          ))}
+        </Select>
         <Select
           value={collection}
           onChange={(e) => setCollection(e.target.value)}
@@ -98,24 +124,21 @@ export default function PublicMediaWallPage() {
           description="Only photographs and videos explicitly approved and published by administrators appear on the public Media Wall."
         />
       ) : (
-        <div className="columns-2 md:columns-3 gap-4 space-y-4">
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
           {filtered.map((m) => (
             <div
               key={m.id}
               onClick={() => setLightbox(m)}
-              className="break-inside-avoid rounded-2xl overflow-hidden border border-zinc-800 bg-[#111116] hover:border-[#FF5A1F]/60 cursor-pointer"
+              className="rounded-2xl overflow-hidden border border-zinc-800 bg-[#111116] hover:border-[#FF5A1F]/60 cursor-pointer flex flex-col"
             >
               {m.type === "VIDEO" ? (
-                <div className="aspect-video bg-zinc-950 flex items-center justify-center">
+                <div className="aspect-[4/3] bg-zinc-950 flex items-center justify-center">
                   <Film className="h-8 w-8 text-[#FF5A1F]" />
                 </div>
               ) : (
-                <img
-                  src={m.thumbnailUrl}
-                  alt={m.title}
-                  loading="lazy"
-                  className="w-full h-auto object-cover"
-                />
+                <div className="aspect-[4/3] w-full bg-zinc-950 overflow-hidden">
+                  <ResponsiveMediaThumb src={m.thumbnailUrl} alt={m.title} />
+                </div>
               )}
               <div className="p-3">
                 <div className="text-xs font-semibold text-white truncate">
@@ -130,42 +153,14 @@ export default function PublicMediaWallPage() {
         </div>
       )}
 
-      <DetailSheet
-        open={Boolean(lightbox)}
-        onClose={() => setLightbox(null)}
-        title={lightbox?.title || ""}
-        subtitle={
-          lightbox
-            ? `${lightbox.sport || "SPOURAL'27"} • ${formatDate(
-                lightbox.createdAt
-              )}`
-            : undefined
-        }
-        maxWidthClass="max-w-4xl"
-      >
-        {lightbox && (
-          <div className="space-y-3">
-            <div className="rounded-2xl overflow-hidden bg-black flex items-center justify-center max-h-[70vh]">
-              {lightbox.type === "VIDEO" ? (
-                <video
-                  src={lightbox.previewUrl}
-                  controls
-                  className="max-h-[68vh] w-full"
-                />
-              ) : (
-                <img
-                  src={lightbox.previewUrl}
-                  alt={lightbox.title}
-                  className="max-h-[68vh] w-auto object-contain"
-                />
-              )}
-            </div>
-            {lightbox.description && (
-              <p className="text-sm text-zinc-300">{lightbox.description}</p>
-            )}
-          </div>
-        )}
-      </DetailSheet>
+      {lightbox && (
+        <FullscreenMediaViewer
+          src={lightbox.previewUrl}
+          alt={lightbox.title}
+          type={lightbox.type}
+          onClose={() => setLightbox(null)}
+        />
+      )}
     </div>
   );
 }

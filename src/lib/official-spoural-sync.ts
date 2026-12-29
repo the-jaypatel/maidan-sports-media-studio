@@ -1,18 +1,50 @@
 import { createHash } from "crypto";
 import { EventEmitter } from "events";
+import type { Fixture } from "@/types";
 import { createSupabaseAdminClient } from "./supabase/server";
 
-export const OFFICIAL_SPOURAL_LEADERBOARD_URL =
-  "https://spoural.charusat.edu.in/leaderboard.php";
-export const SYNC_INTERVAL_MS = 30 * 1000; // 30s polite adaptive server-side poll
+export const OFFICIAL_SPOURAL_BASE_URL = "https://spoural.in";
+export const OFFICIAL_SPOURAL_HOME_API = "https://spoural.in/api/home";
+export const OFFICIAL_SPOURAL_STANDINGS_API =
+  "https://spoural.in/api/standings";
+export const LIVE_POLL_INTERVAL_MS = 15 * 1000; // 15s when live matches exist
+export const QUIET_POLL_INTERVAL_MS = 60 * 1000; // 60s when quiet (matches spoural.in policy)
 
 export interface OfficialStandingRow {
   rank: number;
   institute: string;
-  gold: number;
-  silver: number;
-  bronze: number;
+  played: number;
+  won: number;
+  lost: number;
+  drawn: number;
+  diff: number;
   points: number;
+  isAiml: boolean;
+  rankDelta?: number;
+}
+
+export interface OfficialCompetitionStanding {
+  name: string;
+  sport: string;
+  rows: OfficialStandingRow[];
+}
+
+export interface OfficialSpouralMatch {
+  id: string;
+  name: string;
+  sport: string;
+  competition: string;
+  stageLabel: string;
+  venue: string;
+  startTime: string;
+  teamA: string;
+  teamB: string;
+  status: "live" | "soon" | "finished" | string;
+  headline: string;
+  scoreA: string;
+  scoreB: string;
+  winner: "A" | "B" | "draw" | "";
+  resultText: string;
   isAiml: boolean;
 }
 
@@ -33,22 +65,28 @@ export interface OfficialLeaderboardSnapshot {
   lastSuccessAt: string | null;
   lastChangedAt: string | null;
   lastError: string | null;
-  sports: OfficialStandingRow[];
-  cultural: OfficialStandingRow[];
+  pointsRule: { win: number; draw: number; loss: number };
   overall: OfficialStandingRow[];
+  competitions: OfficialCompetitionStanding[];
+  matches: OfficialSpouralMatch[];
   totalRecords: number;
   aimlFound: boolean;
   aimlOverall: OfficialStandingRow | null;
-  aimlSports: OfficialStandingRow | null;
-  aimlCultural: OfficialStandingRow | null;
-  sportsEmptyMessage: string | null;
-  culturalEmptyMessage: string | null;
+  aimlAnalytics: {
+    totalMatches: number;
+    liveCount: number;
+    upcomingCount: number;
+    completedCount: number;
+    wins: number;
+    losses: number;
+    draws: number;
+    lastUpdatedScore: string | null;
+  };
 }
 
 declare global {
   var __maidanOfficialSpouralCache: OfficialLeaderboardSnapshot | undefined;
   var __maidanLeaderboardBus: EventEmitter | undefined;
-  var __maidanLeaderboardPoller: ReturnType<typeof setInterval> | undefined;
   var __maidanSyncInFlight: Promise<OfficialLeaderboardSnapshot> | undefined;
 }
 
@@ -60,129 +98,360 @@ export function getLeaderboardBus(): EventEmitter {
   return globalThis.__maidanLeaderboardBus;
 }
 
-const CACHE_ASSET_NAME = "Official SPOURAL Leaderboard Snapshot";
+const CACHE_ASSET_NAME = "Official SPOURAL.IN Snapshot";
 const CACHE_ASSET_CATEGORY = "SPOURAL_OFFICIAL_CACHE";
 
-function stripHtml(raw: string): string {
-  return raw
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&#39;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/\s+/g, " ")
-    .trim();
+export function isAimlTeamName(name?: string | null): boolean {
+  if (!name) return false;
+  const upper = name.toUpperCase();
+  return (
+    upper.includes("AIML-CSPIT") ||
+    upper.includes("CSPIT-AIML") ||
+    upper.includes("CE+AIML") ||
+    upper.includes("AIML")
+  );
 }
 
-export function isAimlDepartmentName(name: string): boolean {
-  return /\baiml\b|artificial\s+intelligence/i.test(name);
+export function normalizeDepartmentName(name: string): string {
+  const trimmed = name.trim();
+  if (trimmed.toUpperCase() === "AIML-CSPIT") return "AIML-CSPIT (CSPIT-AIML)";
+  return trimmed;
 }
 
-export function parseMedalTable(tableHtml: string): {
-  rows: OfficialStandingRow[];
-  emptyMessage: string | null;
-} {
-  const tbodyMatch = tableHtml.match(/<tbody[^>]*>([\s\S]*?)<\/tbody>/i);
-  const bodyHtml = tbodyMatch ? tbodyMatch[1] : tableHtml;
-  const trMatches = bodyHtml.match(/<tr[^>]*>[\s\S]*?<\/tr>/gi) || [];
+interface RawHomeApi {
+  matches?: Array<{
+    id?: string;
+    name?: string;
+    sport?: string;
+    competition?: string;
+    stage?: string;
+    stageLabel?: string;
+    venue?: string;
+    startTime?: string;
+    teamA?: string;
+    teamB?: string;
+    status?: string;
+    headline?: string;
+    scoreA?: string;
+    scoreB?: string;
+    winner?: string;
+    resultText?: string;
+  }>;
+}
 
-  const rows: OfficialStandingRow[] = [];
-  let emptyMessage: string | null = null;
+interface RawStandingsApi {
+  points?: { win?: number; draw?: number; loss?: number };
+  competitions?: Array<{
+    name?: string;
+    sport?: string;
+    rows?: Array<{
+      team?: string;
+      played?: number;
+      won?: number;
+      lost?: number;
+      drawn?: number;
+      points?: number;
+      diff?: number;
+    }>;
+  }>;
+}
 
-  for (const tr of trMatches) {
-    const tdMatches = tr.match(/<td[^>]*>[\s\S]*?<\/td>/gi) || [];
-    if (tdMatches.length === 1 && tdMatches[0]) {
-      const msg = stripHtml(tdMatches[0]);
-      if (msg) emptyMessage = msg;
-      continue;
+function titleCaseSport(s: string): string {
+  if (!s) return "Other";
+  return s
+    .split(/[\s_-]+/)
+    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ""))
+    .join(" ");
+}
+
+export function mapOfficialMatchToFixture(m: OfficialSpouralMatch): Fixture {
+  const startDate = m.startTime ? new Date(m.startTime) : null;
+  const isValidDate = startDate && !Number.isNaN(startDate.getTime());
+  const isoDate = isValidDate ? startDate.toISOString().slice(0, 10) : "";
+  const timeDisplay = isValidDate
+    ? startDate.toLocaleTimeString("en-IN", {
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+        timeZone: "Asia/Kolkata",
+      })
+    : "Time not announced";
+
+  const catUpper = m.competition.toUpperCase();
+  const category = catUpper.includes("GIRL")
+    ? "GIRLS"
+    : catUpper.includes("FACULTY")
+      ? "FACULTY"
+      : catUpper.includes("MIX")
+        ? "MIXED"
+        : "BOYS";
+
+  const status =
+    m.status === "live"
+      ? "LIVE"
+      : m.status === "finished"
+        ? "COMPLETED"
+        : "SCHEDULED";
+
+  const winnerName =
+    m.winner === "A"
+      ? m.teamA
+      : m.winner === "B"
+        ? m.teamB
+        : m.winner === "draw"
+          ? "Draw / Tie"
+          : undefined;
+
+  const scoreSummary =
+    m.scoreA || m.scoreB
+      ? `${m.scoreA} – ${m.scoreB}${m.headline ? ` (${m.headline})` : ""}`
+      : m.headline || undefined;
+
+  return {
+    id: `spoural-in-${m.id}`,
+    externalFixtureId: `spoural-in-${m.id}`,
+    festName: "SPOURAL 2027 — Official (spoural.in)",
+    eventName: m.competition || m.name,
+    sport: titleCaseSport(m.sport),
+    category,
+    categoryDetail: m.competition,
+    department: m.isAiml ? "AIML-CSPIT" : undefined,
+    scheduledDate: isoDate,
+    dateRaw: isoDate || undefined,
+    reportingTime: "Official spoural.in",
+    matchStartTime: timeDisplay,
+    stageCode: m.stageLabel || "M",
+    stageLabel: m.stageLabel || "Official Match",
+    venue: m.venue || "CHARUSAT",
+    pointsDisplay: "",
+    status,
+    teamA: m.teamA || undefined,
+    teamB: m.teamB || undefined,
+    scoreSummary,
+    winner: winnerName,
+    resultNotes: m.resultText || undefined,
+    isConditional: false,
+    aimlStatus: m.isAiml ? "confirmed_opening_fixture" : undefined,
+    aimlEvidence: m.isAiml ? "Official spoural.in live feed" : undefined,
+    sourceFile: "https://spoural.in/api/home",
+    sourceDocument: "Official spoural.in API",
+    verificationStatus: "VERIFIED",
+    isUncertain: false,
+    createdAt: m.startTime || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function buildSnapshotFromApis(
+  home: RawHomeApi,
+  standings: RawStandingsApi,
+  prevSnapshot: OfficialLeaderboardSnapshot | null
+): { snapshot: OfficialLeaderboardSnapshot; changed: boolean } {
+  const nowIso = new Date().toISOString();
+  const pointsRule = {
+    win: Number(standings.points?.win ?? 2),
+    draw: Number(standings.points?.draw ?? 1),
+    loss: Number(standings.points?.loss ?? 0),
+  };
+
+  const matches: OfficialSpouralMatch[] = (home.matches || []).map((m) => {
+    const teamA = m.teamA || "";
+    const teamB = m.teamB || "";
+    return {
+      id: m.id || "",
+      name: m.name || "",
+      sport: m.sport || "",
+      competition: m.competition || "",
+      stageLabel: m.stageLabel || m.stage || "Match",
+      venue: m.venue || "CHARUSAT",
+      startTime: m.startTime || "",
+      teamA,
+      teamB,
+      status: m.status || "soon",
+      headline: m.headline || "",
+      scoreA: m.scoreA ?? "",
+      scoreB: m.scoreB ?? "",
+      winner: (m.winner as "A" | "B" | "draw" | "") || "",
+      resultText: m.resultText || "",
+      isAiml: isAimlTeamName(teamA) || isAimlTeamName(teamB),
+    };
+  });
+
+  // Build sport-wise standings + aggregate overall university standings (no fabricated medals!)
+  const overallMap = new Map<
+    string,
+    {
+      institute: string;
+      played: number;
+      won: number;
+      lost: number;
+      drawn: number;
+      diff: number;
+      points: number;
+      isAiml: boolean;
     }
-    if (tdMatches.length < 6) continue;
+  >();
 
-    const rankText = stripHtml(tdMatches[0] || "").replace(/[^0-9]/g, "");
-    const institute = stripHtml(tdMatches[1] || "");
-    const gold =
-      Number(stripHtml(tdMatches[2] || "").replace(/[^0-9-]/g, "")) || 0;
-    const silver =
-      Number(stripHtml(tdMatches[3] || "").replace(/[^0-9-]/g, "")) || 0;
-    const bronze =
-      Number(stripHtml(tdMatches[4] || "").replace(/[^0-9-]/g, "")) || 0;
-    const points =
-      Number(stripHtml(tdMatches[5] || "").replace(/[^0-9-]/g, "")) || 0;
+  const competitions: OfficialCompetitionStanding[] = (
+    standings.competitions || []
+  ).map((comp) => {
+    const rawRows = (comp.rows || []).map((r) => ({
+      team: r.team || "Unknown",
+      played: Number(r.played ?? 0),
+      won: Number(r.won ?? 0),
+      lost: Number(r.lost ?? 0),
+      drawn: Number(r.drawn ?? 0),
+      diff: Number(r.diff ?? 0),
+      points: Number(r.points ?? 0),
+    }));
 
-    if (!institute) continue;
+    const sorted = [...rawRows].sort(
+      (a, b) =>
+        b.points - a.points ||
+        b.won - a.won ||
+        b.diff - a.diff ||
+        a.team.localeCompare(b.team)
+    );
 
-    rows.push({
-      rank: Number(rankText) || rows.length + 1,
-      institute,
-      gold,
-      silver,
-      bronze,
-      points,
-      isAiml: isAimlDepartmentName(institute),
+    const rows: OfficialStandingRow[] = sorted.map((r, idx) => {
+      const isAiml = isAimlTeamName(r.team);
+      const key = r.team.trim().toUpperCase();
+      const prev = overallMap.get(key) || {
+        institute: r.team.trim(),
+        played: 0,
+        won: 0,
+        lost: 0,
+        drawn: 0,
+        diff: 0,
+        points: 0,
+        isAiml,
+      };
+      prev.played += r.played;
+      prev.won += r.won;
+      prev.lost += r.lost;
+      prev.drawn += r.drawn;
+      prev.diff += r.diff;
+      prev.points += r.points;
+      overallMap.set(key, prev);
+
+      return {
+        rank: idx + 1,
+        institute: r.team,
+        played: r.played,
+        won: r.won,
+        lost: r.lost,
+        drawn: r.drawn,
+        diff: r.diff,
+        points: r.points,
+        isAiml,
+      };
     });
-  }
 
-  return { rows, emptyMessage };
-}
+    return {
+      name: comp.name || "Competition",
+      sport: comp.sport || "",
+      rows,
+    };
+  });
 
-export function computeOverallStandings(
-  sports: OfficialStandingRow[],
-  cultural: OfficialStandingRow[]
-): OfficialStandingRow[] {
-  const map = new Map<string, OfficialStandingRow>();
-  for (const row of [...sports, ...cultural]) {
-    const key = row.institute.toLowerCase();
-    const existing = map.get(key);
-    if (!existing) {
-      map.set(key, { ...row, rank: 0 });
-    } else {
-      existing.gold += row.gold;
-      existing.silver += row.silver;
-      existing.bronze += row.bronze;
-      existing.points += row.points;
-    }
-  }
-
-  const sorted = Array.from(map.values()).sort(
-    (a, b) =>
-      b.points - a.points ||
-      b.gold - a.gold ||
-      b.silver - a.silver ||
-      b.bronze - a.bronze ||
-      a.institute.localeCompare(b.institute)
+  const prevRankMap = new Map(
+    (prevSnapshot?.overall || []).map((r) => [
+      r.institute.toUpperCase(),
+      r.rank,
+    ])
   );
 
-  // Handle ties accurately (same points & medals share rank)
-  return sorted.map((r, idx) => {
-    if (idx > 0) {
-      const prev = sorted[idx - 1];
-      if (
-        prev &&
-        prev.points === r.points &&
-        prev.gold === r.gold &&
-        prev.silver === r.silver &&
-        prev.bronze === r.bronze
-      ) {
-        return { ...r, rank: idx };
-      }
-    }
-    return { ...r, rank: idx + 1 };
-  });
+  const overall: OfficialStandingRow[] = Array.from(overallMap.values())
+    .sort(
+      (a, b) =>
+        b.points - a.points ||
+        b.won - a.won ||
+        b.diff - a.diff ||
+        a.institute.localeCompare(b.institute)
+    )
+    .map((r, idx) => {
+      const rank = idx + 1;
+      const oldRank = prevRankMap.get(r.institute.toUpperCase());
+      return {
+        rank,
+        ...r,
+        rankDelta: oldRank !== undefined ? oldRank - rank : 0,
+      };
+    });
+
+  const aimlOverall = overall.find((r) => r.isAiml) || null;
+  const aimlMatches = matches.filter((m) => m.isAiml);
+  const aimlFinished = aimlMatches.filter((m) => m.status === "finished");
+  let wins = 0;
+  let losses = 0;
+  let draws = 0;
+  for (const m of aimlFinished) {
+    const aimlIsA = isAimlTeamName(m.teamA);
+    const aimlIsB = isAimlTeamName(m.teamB);
+    if (m.winner === "draw") draws++;
+    else if ((m.winner === "A" && aimlIsA) || (m.winner === "B" && aimlIsB))
+      wins++;
+    else if (m.winner === "A" || m.winner === "B") losses++;
+  }
+
+  const latestScored =
+    aimlMatches.find((m) => m.headline || m.scoreA || m.scoreB) ||
+    matches.find((m) => m.headline || m.scoreA || m.scoreB) ||
+    null;
+
+  const anyLive = matches.some((m) => m.status === "live");
+  const pollIntervalSeconds = anyLive
+    ? LIVE_POLL_INTERVAL_MS / 1000
+    : QUIET_POLL_INTERVAL_MS / 1000;
+
+  const payloadForHash = JSON.stringify({ overall, competitions, matches });
+  const snapshotHash = createHash("sha256")
+    .update(payloadForHash)
+    .digest("hex");
+  const changed =
+    !prevSnapshot || prevSnapshot.snapshotHash !== snapshotHash;
+
+  const snapshot: OfficialLeaderboardSnapshot = {
+    sourceUrl: OFFICIAL_SPOURAL_BASE_URL,
+    connectionStatus: "CONNECTED",
+    syncBadge: "LIVE",
+    isStale: false,
+    snapshotHash,
+    pollIntervalSeconds,
+    lastAttemptedAt: nowIso,
+    lastSuccessAt: nowIso,
+    lastChangedAt: changed
+      ? nowIso
+      : prevSnapshot?.lastChangedAt || nowIso,
+    lastError: null,
+    pointsRule,
+    overall,
+    competitions,
+    matches,
+    totalRecords: overall.length,
+    aimlFound: Boolean(aimlOverall || aimlMatches.length > 0),
+    aimlOverall,
+    aimlAnalytics: {
+      totalMatches: aimlMatches.length,
+      liveCount: aimlMatches.filter((m) => m.status === "live").length,
+      upcomingCount: aimlMatches.filter((m) => m.status === "soon").length,
+      completedCount: aimlFinished.length,
+      wins,
+      losses,
+      draws,
+      lastUpdatedScore: latestScored
+        ? `${latestScored.name}: ${latestScored.headline || `${latestScored.scoreA}-${latestScored.scoreB}`}`
+        : null,
+    },
+  };
+
+  return { snapshot, changed };
 }
 
-function computeSnapshotHash(
-  sports: OfficialStandingRow[],
-  cultural: OfficialStandingRow[]
-): string {
-  return createHash("sha256")
-    .update(JSON.stringify({ sports, cultural }))
-    .digest("hex")
-    .slice(0, 16);
-}
-
-async function readSnapshotFromDb(): Promise<OfficialLeaderboardSnapshot | null> {
+async function readCachedSnapshotFromDb(): Promise<OfficialLeaderboardSnapshot | null> {
   const admin = createSupabaseAdminClient();
   if (!admin) return null;
+
   const { data } = await admin
     .from("brand_assets")
     .select("value")
@@ -201,6 +470,8 @@ async function readSnapshotFromDb(): Promise<OfficialLeaderboardSnapshot | null>
 async function writeSnapshotToDb(snapshot: OfficialLeaderboardSnapshot) {
   const admin = createSupabaseAdminClient();
   if (!admin) return;
+
+  const serialized = JSON.stringify(snapshot);
   const { data: existing } = await admin
     .from("brand_assets")
     .select("id")
@@ -208,219 +479,166 @@ async function writeSnapshotToDb(snapshot: OfficialLeaderboardSnapshot) {
     .eq("name", CACHE_ASSET_NAME)
     .maybeSingle();
 
-  const payload = {
-    name: CACHE_ASSET_NAME,
-    category: CACHE_ASSET_CATEGORY,
-    value: JSON.stringify(snapshot),
-    metadata: {
-      sourceUrl: snapshot.sourceUrl,
-      lastSuccessAt: snapshot.lastSuccessAt || "",
-      snapshotHash: snapshot.snapshotHash,
-      totalRecords: String(snapshot.totalRecords),
-    },
-    updated_at: new Date().toISOString(),
-  };
-
   if (existing?.id) {
-    await admin.from("brand_assets").update(payload).eq("id", existing.id);
+    await admin
+      .from("brand_assets")
+      .update({ value: serialized })
+      .eq("id", existing.id);
   } else {
-    await admin.from("brand_assets").insert(payload);
+    await admin.from("brand_assets").insert({
+      name: CACHE_ASSET_NAME,
+      category: CACHE_ASSET_CATEGORY,
+      value: serialized,
+    });
   }
 }
 
-export async function commitOfficialLeaderboardData(params: {
-  sports: OfficialStandingRow[];
-  cultural: OfficialStandingRow[];
-  sportsEmptyMessage: string | null;
-  culturalEmptyMessage: string | null;
-  attemptIso?: string;
-}): Promise<{ snapshot: OfficialLeaderboardSnapshot; changed: boolean }> {
-  const attemptIso = params.attemptIso || new Date().toISOString();
-  const prev = globalThis.__maidanOfficialSpouralCache;
-  const overall = computeOverallStandings(params.sports, params.cultural);
-  const nextHash = computeSnapshotHash(params.sports, params.cultural);
-  const changed = !prev || prev.snapshotHash !== nextHash;
+async function fetchAndSyncNow(): Promise<OfficialLeaderboardSnapshot> {
+  const prev =
+    globalThis.__maidanOfficialSpouralCache ||
+    (await readCachedSnapshotFromDb());
 
-  const aimlSports = params.sports.find((r) => r.isAiml) ?? null;
-  const aimlCultural = params.cultural.find((r) => r.isAiml) ?? null;
-  const aimlOverall = overall.find((r) => r.isAiml) ?? null;
+  try {
+    const [homeRes, standingsRes] = await Promise.all([
+      fetch(OFFICIAL_SPOURAL_HOME_API, {
+        cache: "no-store",
+        headers: {
+          "User-Agent": "MAIDAN-Sports-Media-Studio/1.0",
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(8000),
+      }),
+      fetch(OFFICIAL_SPOURAL_STANDINGS_API, {
+        cache: "no-store",
+        headers: {
+          "User-Agent": "MAIDAN-Sports-Media-Studio/1.0",
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(8000),
+      }),
+    ]);
 
-  const snapshot: OfficialLeaderboardSnapshot = {
-    sourceUrl: OFFICIAL_SPOURAL_LEADERBOARD_URL,
-    connectionStatus: "CONNECTED",
-    syncBadge: "LIVE",
-    isStale: false,
-    snapshotHash: nextHash,
-    pollIntervalSeconds: SYNC_INTERVAL_MS / 1000,
-    lastAttemptedAt: attemptIso,
-    lastSuccessAt: attemptIso,
-    lastChangedAt: changed ? attemptIso : prev?.lastChangedAt || attemptIso,
-    lastError: null,
-    sports: params.sports,
-    cultural: params.cultural,
-    overall,
-    totalRecords: params.sports.length + params.cultural.length,
-    aimlFound: Boolean(aimlOverall || aimlSports || aimlCultural),
-    aimlOverall,
-    aimlSports,
-    aimlCultural,
-    sportsEmptyMessage: params.sportsEmptyMessage,
-    culturalEmptyMessage: params.culturalEmptyMessage,
-  };
+    if (!homeRes.ok || !standingsRes.ok) {
+      throw new Error(
+        `spoural.in API HTTP ${!homeRes.ok ? homeRes.status : standingsRes.status}`
+      );
+    }
 
-  globalThis.__maidanOfficialSpouralCache = snapshot;
+    const [homeJson, standingsJson] = (await Promise.all([
+      homeRes.json(),
+      standingsRes.json(),
+    ])) as [RawHomeApi, RawStandingsApi];
 
-  if (changed) {
-    await writeSnapshotToDb(snapshot);
-    getLeaderboardBus().emit("update", snapshot);
-    const admin = createSupabaseAdminClient();
-    if (admin) {
-      const channel = admin.channel("spoural-official-leaderboard");
-      channel
-        .send({
+    const { snapshot, changed } = buildSnapshotFromApis(
+      homeJson,
+      standingsJson,
+      prev
+    );
+
+    globalThis.__maidanOfficialSpouralCache = snapshot;
+
+    if (changed) {
+      await writeSnapshotToDb(snapshot);
+      getLeaderboardBus().emit("update", snapshot);
+      const admin = createSupabaseAdminClient();
+      if (admin) {
+        const ch = admin.channel("spoural-official-leaderboard");
+        ch.send({
           type: "broadcast",
           event: "update",
           payload: snapshot,
-        })
-        .finally(() => {
-          admin.removeChannel(channel).catch(() => {});
+        }).finally(() => {
+          admin.removeChannel(ch).catch(() => {});
         });
+      }
+    } else {
+      getLeaderboardBus().emit("heartbeat", snapshot);
     }
-  } else {
-    getLeaderboardBus().emit("heartbeat", snapshot);
-  }
 
-  return { snapshot, changed };
+    return snapshot;
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Unable to reach spoural.in";
+    const nowIso = new Date().toISOString();
+
+    if (prev) {
+      const stale: OfficialLeaderboardSnapshot = {
+        ...prev,
+        connectionStatus: "STALE_CACHE",
+        syncBadge: "STALE_DATA",
+        isStale: true,
+        lastAttemptedAt: nowIso,
+        lastError: message,
+      };
+      globalThis.__maidanOfficialSpouralCache = stale;
+      return stale;
+    }
+
+    const emptyErr: OfficialLeaderboardSnapshot = {
+      sourceUrl: OFFICIAL_SPOURAL_BASE_URL,
+      connectionStatus: "ERROR",
+      syncBadge: "CONNECTION_DELAYED",
+      isStale: true,
+      snapshotHash: "",
+      pollIntervalSeconds: QUIET_POLL_INTERVAL_MS / 1000,
+      lastAttemptedAt: nowIso,
+      lastSuccessAt: null,
+      lastChangedAt: null,
+      lastError: message,
+      pointsRule: { win: 2, draw: 1, loss: 0 },
+      overall: [],
+      competitions: [],
+      matches: [],
+      totalRecords: 0,
+      aimlFound: false,
+      aimlOverall: null,
+      aimlAnalytics: {
+        totalMatches: 0,
+        liveCount: 0,
+        upcomingCount: 0,
+        completedCount: 0,
+        wins: 0,
+        losses: 0,
+        draws: 0,
+        lastUpdatedScore: null,
+      },
+    };
+    return emptyErr;
+  }
 }
 
+/**
+ * Vercel Hobby-compatible on-request adaptive sync:
+ * Uses cached snapshot when fresh (15s if any match is live, 60s when quiet),
+ * and revalidates from https://spoural.in/api/home + /api/standings when stale or forced.
+ */
 export async function getOfficialSpouralLeaderboard(
   forceRefresh = false
 ): Promise<OfficialLeaderboardSnapshot> {
-  const now = Date.now();
-  let cached = globalThis.__maidanOfficialSpouralCache;
-  if (!cached) {
-    const dbSnap = await readSnapshotFromDb();
-    if (dbSnap) {
-      cached = dbSnap;
-      globalThis.__maidanOfficialSpouralCache = dbSnap;
+  const cached =
+    globalThis.__maidanOfficialSpouralCache ||
+    (await readCachedSnapshotFromDb());
+
+  if (cached && !forceRefresh && cached.lastAttemptedAt) {
+    const ttlMs = (cached.pollIntervalSeconds || 60) * 1000;
+    const ageMs = Date.now() - new Date(cached.lastAttemptedAt).getTime();
+    if (ageMs < ttlMs && !cached.isStale) {
+      globalThis.__maidanOfficialSpouralCache = cached;
+      return cached;
     }
   }
 
-  if (
-    !forceRefresh &&
-    cached?.lastSuccessAt &&
-    now - new Date(cached.lastSuccessAt).getTime() < SYNC_INTERVAL_MS
-  ) {
-    return cached;
-  }
-
-  // Deduplicate concurrent upstream fetches
   if (globalThis.__maidanSyncInFlight) {
     return globalThis.__maidanSyncInFlight;
   }
 
-  const attemptIso = new Date().toISOString();
-  if (cached) {
-    getLeaderboardBus().emit("status", {
-      ...cached,
-      syncBadge: "SYNCING" as SyncStatusBadge,
-    });
-  }
-
-  globalThis.__maidanSyncInFlight = (async () => {
-    try {
-      const res = await fetch(OFFICIAL_SPOURAL_LEADERBOARD_URL, {
-        headers: { "User-Agent": "MAIDAN-Sports-Studio/1.0" },
-        signal: AbortSignal.timeout(10000),
-        cache: "no-store",
-      });
-
-      if (!res.ok) {
-        throw new Error(`Official site returned HTTP ${res.status}`);
-      }
-
-      const html = await res.text();
-      const tables =
-        html.match(
-          /<table[^>]*class=["'][^"']*medal-table[^"']*["'][^>]*>[\s\S]*?<\/table>/gi
-        ) || [];
-
-      if (tables.length === 0) {
-        throw new Error("Could not locate leaderboard tables on official page.");
-      }
-
-      const sportsParsed = parseMedalTable(tables[0] || "");
-      const culturalParsed = tables[1]
-        ? parseMedalTable(tables[1])
-        : { rows: [], emptyMessage: "No cultural table found" };
-
-      const { snapshot } = await commitOfficialLeaderboardData({
-        sports: sportsParsed.rows,
-        cultural: culturalParsed.rows,
-        sportsEmptyMessage: sportsParsed.emptyMessage,
-        culturalEmptyMessage: culturalParsed.emptyMessage,
-        attemptIso,
-      });
-
-      return snapshot;
-    } catch (err) {
-      const errMsg =
-        err instanceof Error ? err.message : "Failed to reach official source.";
-
-      if (cached) {
-        const staleSnapshot: OfficialLeaderboardSnapshot = {
-          ...cached,
-          connectionStatus: "STALE_CACHE",
-          syncBadge: "STALE_DATA",
-          isStale: true,
-          lastAttemptedAt: attemptIso,
-          lastError: errMsg,
-        };
-        globalThis.__maidanOfficialSpouralCache = staleSnapshot;
-        getLeaderboardBus().emit("status", staleSnapshot);
-        return staleSnapshot;
-      }
-
-      const errSnapshot: OfficialLeaderboardSnapshot = {
-        sourceUrl: OFFICIAL_SPOURAL_LEADERBOARD_URL,
-        connectionStatus: "ERROR",
-        syncBadge: "CONNECTION_DELAYED",
-        isStale: true,
-        snapshotHash: "",
-        pollIntervalSeconds: SYNC_INTERVAL_MS / 1000,
-        lastAttemptedAt: attemptIso,
-        lastSuccessAt: null,
-        lastChangedAt: null,
-        lastError: errMsg,
-        sports: [],
-        cultural: [],
-        overall: [],
-        totalRecords: 0,
-        aimlFound: false,
-        aimlOverall: null,
-        aimlSports: null,
-        aimlCultural: null,
-        sportsEmptyMessage: null,
-        culturalEmptyMessage: null,
-      };
-      getLeaderboardBus().emit("status", errSnapshot);
-      return errSnapshot;
-    } finally {
-      globalThis.__maidanSyncInFlight = undefined;
-    }
-  })();
+  globalThis.__maidanSyncInFlight = fetchAndSyncNow().finally(() => {
+    globalThis.__maidanSyncInFlight = undefined;
+  });
 
   return globalThis.__maidanSyncInFlight;
 }
 
 export function ensureLeaderboardBackgroundPoller() {
-  if (globalThis.__maidanLeaderboardPoller) return;
-  globalThis.__maidanLeaderboardPoller = setInterval(() => {
-    const listeners =
-      getLeaderboardBus().listenerCount("update") +
-      getLeaderboardBus().listenerCount("status");
-    if (listeners > 0) {
-      getOfficialSpouralLeaderboard(true).catch(() => {});
-    }
-  }, SYNC_INTERVAL_MS);
+  // No-op on Vercel Hobby serverless; adaptive TTL on-request sync handles freshness safely.
 }
