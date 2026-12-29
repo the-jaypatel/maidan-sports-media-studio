@@ -137,14 +137,14 @@ export default function PublicMediaWallPage() {
                 </div>
               ) : (
                 <div className="aspect-[4/3] w-full bg-zinc-950 overflow-hidden">
-                  <ResponsiveMediaThumb src={m.thumbnailUrl} alt={m.title} />
+                  <ResponsiveMediaThumb
+                    src={m.thumbnailUrl}
+                    alt={m.sport ? `${m.sport} highlight` : "SPOURAL'27 highlight"}
+                  />
                 </div>
               )}
-              <div className="p-3">
-                <div className="text-xs font-semibold text-white truncate">
-                  {m.title}
-                </div>
-                <div className="text-[10px] text-zinc-400 mt-0.5">
+              <div className="px-3 py-2.5">
+                <div className="text-[11px] font-medium text-zinc-400 truncate">
                   {m.sport || "SPOURAL'27"} • {formatDate(m.createdAt)}
                 </div>
               </div>
@@ -156,7 +156,11 @@ export default function PublicMediaWallPage() {
       {lightbox && (
         <FullscreenMediaViewer
           src={lightbox.previewUrl}
-          alt={lightbox.title}
+          alt={
+            lightbox.sport
+              ? `${lightbox.sport} Highlight`
+              : "SPOURAL'27 Highlight"
+          }
           type={lightbox.type}
           onClose={() => setLightbox(null)}
         />
