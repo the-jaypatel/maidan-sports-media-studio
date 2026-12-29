@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -95,6 +95,109 @@ function formatDurationSeconds(sec: number): string {
   const s = Math.ceil(sec % 60);
   return `${m}m ${s}s`;
 }
+
+const QueueItemRow = React.memo(function QueueItemRow({
+  item,
+  uploading,
+  errorExpanded,
+  onToggleError,
+  onRemove,
+}: {
+  item: QueuedFile;
+  uploading: boolean;
+  errorExpanded: boolean;
+  onToggleError: (id: string) => void;
+  onRemove: (id: string) => void;
+}) {
+  return (
+    <div
+      className={`rounded-xl border p-3 space-y-1.5 ${
+        item.status === "ERROR"
+          ? "border-red-500/40 bg-red-950/20"
+          : item.status === "DONE"
+            ? "border-emerald-500/30 bg-emerald-950/15"
+            : "border-zinc-800 bg-[#0B0B0E]"
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 min-w-0">
+          {item.mediaKind === "VIDEO" ? (
+            <Film className="h-4 w-4 text-[#FF5A1F] shrink-0" />
+          ) : (
+            <FileImage className="h-4 w-4 text-[#FF5A1F] shrink-0" />
+          )}
+          <span className="truncate font-medium text-white">
+            {item.file.name}
+          </span>
+          <span className="text-zinc-500 shrink-0">
+            {formatBytes(item.file.size)}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {item.status === "DONE" ? (
+            <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Uploaded
+            </span>
+          ) : item.status === "ERROR" ? (
+            <button
+              type="button"
+              onClick={() => onToggleError(item.id)}
+              className="inline-flex items-center gap-1 text-red-400 font-semibold cursor-pointer"
+            >
+              Failed
+              {errorExpanded ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+          ) : item.status === "CANCELLED" ? (
+            <span className="text-zinc-500">Cancelled</span>
+          ) : item.status === "QUEUED" ? (
+            <span className="text-zinc-400">Waiting</span>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-[#FF7A47] font-semibold">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              {item.status === "HASHING"
+                ? "Preparing"
+                : item.status === "VERIFYING"
+                  ? "Saving"
+                  : `${item.progress}%`}
+            </span>
+          )}
+
+          {item.status === "QUEUED" && !uploading && (
+            <button
+              type="button"
+              onClick={() => onRemove(item.id)}
+              className="text-zinc-500 hover:text-red-400 cursor-pointer"
+              aria-label="Remove from queue"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {(item.status === "UPLOADING" || item.status === "VERIFYING") && (
+        <div className="h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
+          <div
+            className="h-full bg-[#FF5A1F] transition-all duration-150"
+            style={{ width: `${item.progress}%` }}
+          />
+        </div>
+      )}
+
+      {item.error && errorExpanded && (
+        <p className="text-[11px] text-red-300 bg-red-950/40 rounded px-2 py-1">
+          {item.error}
+        </p>
+      )}
+    </div>
+  );
+});
 
 export default function UploadCenterPage() {
   const { user, quota, storageSettings, refreshSession } = useSession();
@@ -311,6 +414,17 @@ export default function UploadCenterPage() {
       ? lastError
       : new Error("Transient request failure.");
   }
+
+  const handleToggleError = useCallback((id: string) => {
+    setExpandedErrors((prev) => ({
+      ...prev,
+      [id]: !prev[id],
+    }));
+  }, []);
+
+  const handleRemoveQueued = useCallback((id: string) => {
+    setQueue((prev) => prev.filter((q) => q.id !== id));
+  }, []);
 
   function updateQueueItem(id: string, patch: Partial<QueuedFile>) {
     setQueue((prev) =>
@@ -572,8 +686,13 @@ export default function UploadCenterPage() {
 
     // Recovery: if Drive upload already succeeded in a prior attempt, skip directly to /complete
     if (!driveFileId) {
-      updateQueueItem(item.id, { status: "HASHING", progress: 0, error: undefined });
-      fileHash = await computeFileSha256(item.file);
+      if (item.mediaKind === "PHOTO") {
+        updateQueueItem(item.id, { status: "HASHING", progress: 0, error: undefined });
+        fileHash = await computeFileSha256(item.file);
+      } else {
+        // Never load video files into ArrayBuffer memory on mobile
+        updateQueueItem(item.id, { status: "UPLOADING", progress: 0, error: undefined });
+      }
       if (cancelledAllRef.current) return false;
 
       const cacheKey = `${eventId}|${effectiveSport || ""}|${fixtureId}|${item.mediaKind}`;
@@ -1022,12 +1141,54 @@ export default function UploadCenterPage() {
               disabled={!isDriveReady || isExhausted || uploading}
               accept="image/*,video/*"
               onChange={(e) => {
-                enqueueFiles(Array.from(e.target.files || []));
-                e.target.value = "";
+                const inputEl = e.currentTarget;
+                const picked = Array.from(inputEl.files || []);
+                if (picked.length > 0) {
+                  enqueueFiles(picked);
+                }
+                setTimeout(() => {
+                  inputEl.value = "";
+                }, 0);
               }}
               className="hidden"
             />
           </label>
+
+          {/* iPhone / Mobile Fast-Selection Helper */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-2.5 text-[11px] text-zinc-400">
+            <span>
+              <strong className="text-zinc-200">iPhone tip:</strong> Selecting
+              multiple 4K/iCloud videos from Photos may pause inside iOS while
+              iOS prepares/converts them. For instant selection of large videos,
+              use <strong className="text-zinc-200">Files App</strong>.
+            </span>
+            <label
+              className={`shrink-0 inline-flex items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-semibold text-zinc-200 hover:border-[#FF5A1F] hover:text-white transition-colors ${
+                !isDriveReady || isExhausted || uploading
+                  ? "opacity-50 pointer-events-none"
+                  : "cursor-pointer"
+              }`}
+            >
+              Choose from Files
+              <input
+                type="file"
+                multiple
+                disabled={!isDriveReady || isExhausted || uploading}
+                accept=".mp4,.mov,.m4v,.webm,.mkv,.3gp,.jpg,.jpeg,.png,.webp,.heic,.heif,.avif"
+                onChange={(e) => {
+                  const inputEl = e.currentTarget;
+                  const picked = Array.from(inputEl.files || []);
+                  if (picked.length > 0) {
+                    enqueueFiles(picked);
+                  }
+                  setTimeout(() => {
+                    inputEl.value = "";
+                  }, 0);
+                }}
+                className="hidden"
+              />
+            </label>
+          </div>
 
           {/* Queue Controls */}
           {queue.length > 0 && (
@@ -1093,104 +1254,14 @@ export default function UploadCenterPage() {
 
               <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
                 {queue.map((item) => (
-                  <div
+                  <QueueItemRow
                     key={item.id}
-                    className={`rounded-xl border p-3 space-y-1.5 ${
-                      item.status === "ERROR"
-                        ? "border-red-500/40 bg-red-950/20"
-                        : item.status === "DONE"
-                          ? "border-emerald-500/30 bg-emerald-950/15"
-                          : "border-zinc-800 bg-[#0B0B0E]"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {item.mediaKind === "VIDEO" ? (
-                          <Film className="h-4 w-4 text-[#FF5A1F] shrink-0" />
-                        ) : (
-                          <FileImage className="h-4 w-4 text-[#FF5A1F] shrink-0" />
-                        )}
-                        <span className="truncate font-medium text-white">
-                          {item.file.name}
-                        </span>
-                        <span className="text-zinc-500 shrink-0">
-                          {formatBytes(item.file.size)}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        {item.status === "DONE" ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            Uploaded
-                          </span>
-                        ) : item.status === "ERROR" ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedErrors((prev) => ({
-                                ...prev,
-                                [item.id]: !prev[item.id],
-                              }))
-                            }
-                            className="inline-flex items-center gap-1 text-red-400 font-semibold cursor-pointer"
-                          >
-                            Failed
-                            {expandedErrors[item.id] ? (
-                              <ChevronUp className="h-3.5 w-3.5" />
-                            ) : (
-                              <ChevronDown className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                        ) : item.status === "CANCELLED" ? (
-                          <span className="text-zinc-500">Cancelled</span>
-                        ) : item.status === "QUEUED" ? (
-                          <span className="text-zinc-400">Waiting</span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[#FF7A47] font-semibold">
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                            {item.status === "HASHING"
-                              ? "Preparing"
-                              : item.status === "VERIFYING"
-                                ? "Saving"
-                                : `${item.progress}%`}
-                          </span>
-                        )}
-
-                        {item.status === "QUEUED" && !uploading && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setQueue((prev) =>
-                                prev.filter((q) => q.id !== item.id)
-                              )
-                            }
-                            className="text-zinc-500 hover:text-red-400 cursor-pointer"
-                            aria-label="Remove from queue"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {(item.status === "UPLOADING" ||
-                      item.status === "VERIFYING") && (
-                      <div className="h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
-                        <div
-                          className="h-full bg-[#FF5A1F] transition-all duration-150"
-                          style={{ width: `${item.progress}%` }}
-                        />
-                      </div>
-                    )}
-
-                    {item.error &&
-                      (expandedErrors[item.id] ?? true) && (
-                        <p className="text-[11px] text-red-300 bg-red-950/40 rounded px-2 py-1">
-                          {item.error}
-                        </p>
-                      )}
-                  </div>
+                    item={item}
+                    uploading={uploading}
+                    errorExpanded={expandedErrors[item.id] ?? true}
+                    onToggleError={handleToggleError}
+                    onRemove={handleRemoveQueued}
+                  />
                 ))}
               </div>
             </div>
