@@ -389,6 +389,11 @@ All SQL scripts reside in [`supabase/`](./supabase):
       <td>In Repository</td>
     </tr>
     <tr>
+      <td><code>phase9a_visitor_analytics_only.sql</code></td>
+      <td>Standalone visitor analytics tables (<code>analytics_page_views</code>, <code>analytics_active_sessions</code>) without <code>fixtures</code> dependency</td>
+      <td><strong>Confirmed Applied</strong></td>
+    </tr>
+    <tr>
       <td><code>phase10_spoural27_master_dataset.sql</code></td>
       <td>Master 398-row sports &amp; cultural dataset support</td>
       <td>In Repository</td>
