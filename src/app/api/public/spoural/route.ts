@@ -35,7 +35,7 @@ export async function GET() {
     await Promise.all([
       getMasterAimlFixturesFromDbOrCsv(),
       getCulturalEventsFromDb(),
-      getMediaFromDb({ sort: "newest" }),
+      getMediaFromDb({ sort: "newest", publishStatus: "PUBLISHED", limit: 60 }),
       getOfficialSpouralLeaderboard(false),
     ]);
 

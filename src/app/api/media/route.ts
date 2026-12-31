@@ -19,6 +19,11 @@ export async function GET(req: NextRequest) {
   const { user, errorResponse } = await requireApiAuth();
   if (errorResponse || !user) return errorResponse!;
 
+  const limitRaw = req.nextUrl.searchParams.get("limit");
+  const offsetRaw = req.nextUrl.searchParams.get("offset");
+  const limit = limitRaw ? Math.min(200, Math.max(1, Number(limitRaw) || 50)) : undefined;
+  const offset = offsetRaw ? Math.max(0, Number(offsetRaw) || 0) : 0;
+
   const allItems = await getMediaFromDb({
     type: req.nextUrl.searchParams.get("type"),
     eventId: req.nextUrl.searchParams.get("eventId"),
@@ -27,6 +32,8 @@ export async function GET(req: NextRequest) {
     dateTo: req.nextUrl.searchParams.get("dateTo"),
     search: req.nextUrl.searchParams.get("search"),
     sort: req.nextUrl.searchParams.get("sort"),
+    limit,
+    offset,
   });
 
   // Enforce curated publishing visibility server-side:

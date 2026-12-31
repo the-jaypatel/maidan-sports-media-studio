@@ -65,7 +65,11 @@ export default function AdminAnalyticsPage() {
 
   useEffect(() => {
     loadAnalytics();
-    const timer = setInterval(loadAnalytics, 30000);
+    const timer = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void loadAnalytics();
+      }
+    }, 30000);
     return () => clearInterval(timer);
   }, [loadAnalytics]);
 

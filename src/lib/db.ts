@@ -240,6 +240,9 @@ export async function getMediaFromDb(filters?: {
   dateTo?: string | null;
   search?: string | null;
   sort?: string | null;
+  publishStatus?: string | null;
+  limit?: number;
+  offset?: number;
 }): Promise<MediaItem[]> {
   const admin = createSupabaseAdminClient();
   if (!admin) return [];
@@ -273,6 +276,13 @@ export async function getMediaFromDb(filters?: {
   }
   if (filters?.dateTo) {
     query = query.lte("created_at", `${filters.dateTo}T23:59:59.999Z`);
+  }
+  if (filters?.publishStatus && filters.publishStatus !== "ALL") {
+    query = query.eq("publish_status", filters.publishStatus);
+  }
+  if (typeof filters?.limit === "number" && filters.limit > 0) {
+    const start = Math.max(0, filters.offset ?? 0);
+    query = query.range(start, start + filters.limit - 1);
   }
 
   const { data, error } = await query;
