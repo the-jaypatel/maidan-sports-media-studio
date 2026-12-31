@@ -7,7 +7,47 @@ export interface SyncFolderResult {
   eventFolderId: string | null;
   sportFolderId: string | null;
   matchFolderId: string | null;
+  photoFolderId: string | null;
+  videoFolderId: string | null;
   error?: string;
+}
+
+async function ensurePhotoAndVideoSubfolders(
+  parentFolderId: string,
+  meta: {
+    eventId?: string;
+    sportId?: string;
+    sportName?: string;
+    fixtureId?: string;
+    matchLabel?: string;
+  }
+): Promise<{ photoFolderId: string; videoFolderId: string }> {
+  const [photoF, videoF] = await Promise.all([
+    ensureDriveFolder("Photo", parentFolderId),
+    ensureDriveFolder("Video", parentFolderId),
+  ]);
+
+  await Promise.all([
+    recordFolderInDb({
+      driveFolderId: photoF.folderId,
+      parentDriveFolderId: parentFolderId,
+      folderName: "Photo",
+      folderKind: "SUBFOLDER",
+      ...meta,
+    }),
+    recordFolderInDb({
+      driveFolderId: videoF.folderId,
+      parentDriveFolderId: parentFolderId,
+      folderName: "Video",
+      folderKind: "SUBFOLDER",
+      ...meta,
+    }),
+  ]);
+
+  return {
+    photoFolderId: photoF.folderId,
+    videoFolderId: videoF.folderId,
+  };
 }
 
 async function recordFolderInDb(params: {
@@ -66,6 +106,8 @@ export async function syncEventDriveFolders(params: {
       eventFolderId: null,
       sportFolderId: null,
       matchFolderId: null,
+      photoFolderId: null,
+      videoFolderId: null,
       error: "Google Drive is not configured.",
     };
   }
@@ -78,6 +120,8 @@ export async function syncEventDriveFolders(params: {
       eventFolderId: null,
       sportFolderId: null,
       matchFolderId: null,
+      photoFolderId: null,
+      videoFolderId: null,
       error: "Supabase admin client unavailable.",
     };
   }
@@ -95,6 +139,8 @@ export async function syncEventDriveFolders(params: {
       eventFolderId: null,
       sportFolderId: null,
       matchFolderId: null,
+      photoFolderId: null,
+      videoFolderId: null,
       error: evErr?.message || "Event not found.",
     };
   }
@@ -139,6 +185,8 @@ export async function syncEventDriveFolders(params: {
     let targetFolderId = eventFolder.folderId;
     let sportFolderId: string | null = null;
     let matchFolderId: string | null = null;
+    let photoFolderId: string | null = null;
+    let videoFolderId: string | null = null;
 
     if (eventType === "MEETUP") {
       const [photosF, videosF, highlightsF] = await Promise.all([
@@ -146,6 +194,8 @@ export async function syncEventDriveFolders(params: {
         ensureDriveFolder("Videos", eventFolder.folderId),
         ensureDriveFolder("Highlights", eventFolder.folderId),
       ]);
+      photoFolderId = photosF.folderId;
+      videoFolderId = videosF.folderId;
       await Promise.all([
         recordFolderInDb({
           driveFolderId: photosF.folderId,
@@ -226,7 +276,46 @@ export async function syncEventDriveFolders(params: {
             fixtureId: params.fixtureId,
             matchLabel: resolvedMatchLabel,
           });
+          const mediaSubs = await ensurePhotoAndVideoSubfolders(
+            matchF.folderId,
+            {
+              eventId: ev.id,
+              sportId: ev.sport_id ?? undefined,
+              sportName: effectiveSport,
+              fixtureId: params.fixtureId,
+              matchLabel: resolvedMatchLabel,
+            }
+          );
+          photoFolderId = mediaSubs.photoFolderId;
+          videoFolderId = mediaSubs.videoFolderId;
+        } else {
+          const mediaSubs = await ensurePhotoAndVideoSubfolders(
+            sportF.folderId,
+            {
+              eventId: ev.id,
+              sportId: ev.sport_id ?? undefined,
+              sportName: effectiveSport,
+            }
+          );
+          photoFolderId = mediaSubs.photoFolderId;
+          videoFolderId = mediaSubs.videoFolderId;
         }
+      } else {
+        const mediaSubs = await ensurePhotoAndVideoSubfolders(
+          eventFolder.folderId,
+          {
+            eventId: ev.id,
+            sportId: ev.sport_id ?? undefined,
+          }
+        );
+        photoFolderId = mediaSubs.photoFolderId;
+        videoFolderId = mediaSubs.videoFolderId;
+      }
+
+      if (params.mimeType?.startsWith("video/") && videoFolderId) {
+        targetFolderId = videoFolderId;
+      } else if (params.mimeType?.startsWith("image/") && photoFolderId) {
+        targetFolderId = photoFolderId;
       }
     }
 
@@ -236,6 +325,8 @@ export async function syncEventDriveFolders(params: {
       eventFolderId: eventFolder.folderId,
       sportFolderId,
       matchFolderId,
+      photoFolderId,
+      videoFolderId,
     };
   } catch (err) {
     const message =
@@ -255,6 +346,8 @@ export async function syncEventDriveFolders(params: {
       eventFolderId: ev.drive_folder_id || null,
       sportFolderId: null,
       matchFolderId: null,
+      photoFolderId: null,
+      videoFolderId: null,
       error: message,
     };
   }
@@ -262,7 +355,8 @@ export async function syncEventDriveFolders(params: {
 
 /**
  * Resolves the target Google Drive folder ID for a media upload.
- * Falls back cleanly to GOOGLE_DRIVE_ROOT_FOLDER_ID if no event is selected.
+ * Routes images -> Photo/ and videos -> Video/ dynamically.
+ * Falls back cleanly to GOOGLE_DRIVE_ROOT_FOLDER_ID if Drive is unconfigured.
  */
 export async function resolveUploadTargetFolder(params: {
   eventId?: string;
@@ -271,12 +365,20 @@ export async function resolveUploadTargetFolder(params: {
   mimeType: string;
 }): Promise<string> {
   const rootFolderId = process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || "";
+  const isVideo = params.mimeType.startsWith("video/");
   if (!params.eventId) {
-    if (params.sport && isGoogleDriveConfigured() && rootFolderId) {
+    if (isGoogleDriveConfigured() && rootFolderId) {
       try {
-        const otherF = await ensureDriveFolder("Other Events", rootFolderId);
-        const sportF = await ensureDriveFolder(params.sport, otherF.folderId);
-        return sportF.folderId;
+        if (params.sport) {
+          const otherF = await ensureDriveFolder("Other Events", rootFolderId);
+          const sportF = await ensureDriveFolder(params.sport, otherF.folderId);
+          const mediaSubs = await ensurePhotoAndVideoSubfolders(sportF.folderId, {
+            sportName: params.sport,
+          });
+          return isVideo ? mediaSubs.videoFolderId : mediaSubs.photoFolderId;
+        }
+        const mediaSubs = await ensurePhotoAndVideoSubfolders(rootFolderId, {});
+        return isVideo ? mediaSubs.videoFolderId : mediaSubs.photoFolderId;
       } catch {
         return rootFolderId;
       }
@@ -291,6 +393,8 @@ export async function resolveUploadTargetFolder(params: {
     mimeType: params.mimeType,
   });
 
+  if (isVideo && res.videoFolderId) return res.videoFolderId;
+  if (!isVideo && res.photoFolderId) return res.photoFolderId;
   return res.targetFolderId || rootFolderId;
 }
 

@@ -40,6 +40,9 @@ export default function EventsPage() {
   const [createError, setCreateError] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [eventSubfolders, setEventSubfolders] = useState<
+    Record<string, { photoFolderId?: string; videoFolderId?: string }>
+  >({});
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -48,9 +51,12 @@ export default function EventsPage() {
         sportFilter !== "ALL"
           ? `?sport=${encodeURIComponent(sportFilter)}`
           : "";
-      const [eRes, sRes] = await Promise.all([
+      const [eRes, sRes, dfRes] = await Promise.all([
         fetch(`/api/events${qs}`, { cache: "no-store" }),
         fetch("/api/sports", { cache: "no-store" }),
+        fetch("/api/admin/drive-folders", { cache: "no-store" }).catch(
+          () => null
+        ),
       ]);
       if (eRes.ok) {
         const eData = await eRes.json();
@@ -62,6 +68,29 @@ export default function EventsPage() {
         setSports(cats);
         if (cats.length > 0 && !cats.some((c) => c.name === sport)) {
           setSport(cats[0].name);
+        }
+      }
+      if (dfRes && dfRes.ok) {
+        const dfData = await dfRes.json().catch(() => null);
+        if (Array.isArray(dfData?.folders)) {
+          const map: Record<
+            string,
+            { photoFolderId?: string; videoFolderId?: string }
+          > = {};
+          for (const f of dfData.folders as Array<{
+            event_id?: string | null;
+            folder_name?: string;
+            drive_folder_id?: string;
+          }>) {
+            if (!f.event_id || !f.drive_folder_id) continue;
+            if (!map[f.event_id]) map[f.event_id] = {};
+            if (f.folder_name === "Photo" || f.folder_name === "Photos") {
+              map[f.event_id].photoFolderId = f.drive_folder_id;
+            } else if (f.folder_name === "Video" || f.folder_name === "Videos") {
+              map[f.event_id].videoFolderId = f.drive_folder_id;
+            }
+          }
+          setEventSubfolders((prev) => ({ ...prev, ...map }));
         }
       }
     } finally {
@@ -153,7 +182,18 @@ export default function EventsPage() {
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok && json.synced) {
-        setSyncMessage(`Synced Drive folders for "${evt.title}".`);
+        setEventSubfolders((prev) => ({
+          ...prev,
+          [evt.id]: {
+            photoFolderId:
+              json.photoFolderId || prev[evt.id]?.photoFolderId,
+            videoFolderId:
+              json.videoFolderId || prev[evt.id]?.videoFolderId,
+          },
+        }));
+        setSyncMessage(
+          `Synced Drive Photo & Video folders for "${evt.title}".`
+        );
       } else {
         setSyncMessage(
           `Drive sync warning for "${evt.title}": ${json.error || "Check Drive OAuth"}`
@@ -347,6 +387,28 @@ export default function EventsPage() {
                           className="inline-flex items-center gap-1 text-[#FF7A47] hover:text-white font-semibold"
                         >
                           Drive Folder
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                      {eventSubfolders[evt.id]?.photoFolderId && (
+                        <a
+                          href={`https://drive.google.com/drive/folders/${eventSubfolders[evt.id].photoFolderId}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-emerald-400 hover:text-white font-semibold"
+                        >
+                          Photo
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                      {eventSubfolders[evt.id]?.videoFolderId && (
+                        <a
+                          href={`https://drive.google.com/drive/folders/${eventSubfolders[evt.id].videoFolderId}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-sky-400 hover:text-white font-semibold"
+                        >
+                          Video
                           <ExternalLink className="h-3 w-3" />
                         </a>
                       )}
